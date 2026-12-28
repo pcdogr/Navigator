@@ -1,0 +1,35 @@
+# Secrets & Environment Variables (NEVER COMMIT)
+.env
+.env.*
+.dev.vars
+*.pem
+*.key
+
+# Node / Cloudflare Workers
+node_modules/
+.wrangler/
+dist/
+coverage/
+npm-debug.log*
+
+# Android / Gradle / Kotlin
+.gradle/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.zip
