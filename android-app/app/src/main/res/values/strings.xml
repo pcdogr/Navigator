@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AU PHEV Co-Pilot</string>
+    <string name="notif_channel_name">Co-Pilot Background Guard</string>
+    <string name="notif_channel_desc">Keeps 1Hz GPS and high-fine camera alerts active in background</string>
+    <string name="notif_guard_title">AU PHEV Co-Pilot Active</string>
+    <string name="notif_guard_body">Real-time P0 speed camera and fine alert monitoring is running</string>
+    <string name="nav_planner">Planner</string>
+    <string name="nav_copilot">Co-Pilot</string>
+    <string name="nav_profiles">Vehicles</string>
+    <string name="nav_settings">Settings</string>
+</resources>

@@ -1,0 +1,82 @@
+[
+  {
+    "operatorKey": "council_free_ac",
+    "operatorName": "Local Council / Shopping Centre Free AC",
+    "chargeType": "AC",
+    "minKw": 3.5,
+    "maxKw": 22.0,
+    "offPeakAudPerKwh": 0.0,
+    "peakAudPerKwh": 0.0,
+    "peakHoursLocal": null
+  },
+  {
+    "operatorKey": "paid_dest_ac",
+    "operatorName": "Destination Paid AC (Exploren / Jolt / Council)",
+    "chargeType": "AC",
+    "minKw": 7.0,
+    "maxKw": 22.0,
+    "offPeakAudPerKwh": 0.3,
+    "peakAudPerKwh": 0.4,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "nrma_dc",
+    "operatorName": "NRMA Fast Charging",
+    "chargeType": "DC",
+    "minKw": 50.0,
+    "maxKw": 150.0,
+    "offPeakAudPerKwh": 0.54,
+    "peakAudPerKwh": 0.59,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "chargefox_dc_50",
+    "operatorName": "Chargefox 50kW DC",
+    "chargeType": "DC",
+    "minKw": 25.0,
+    "maxKw": 75.0,
+    "offPeakAudPerKwh": 0.48,
+    "peakAudPerKwh": 0.6,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "evie_dc",
+    "operatorName": "Evie Networks DC",
+    "chargeType": "DC",
+    "minKw": 50.0,
+    "maxKw": 350.0,
+    "offPeakAudPerKwh": 0.55,
+    "peakAudPerKwh": 0.68,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "ampcharge_dc",
+    "operatorName": "Ampol AmpCharge",
+    "chargeType": "DC",
+    "minKw": 50.0,
+    "maxKw": 150.0,
+    "offPeakAudPerKwh": 0.6,
+    "peakAudPerKwh": 0.69,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "bp_pulse_dc",
+    "operatorName": "BP Pulse",
+    "chargeType": "DC",
+    "minKw": 50.0,
+    "maxKw": 150.0,
+    "offPeakAudPerKwh": 0.58,
+    "peakAudPerKwh": 0.68,
+    "peakHoursLocal": "16:00-20:00"
+  },
+  {
+    "operatorKey": "tesla_supercharger_open",
+    "operatorName": "Tesla Supercharger (Non-Tesla)",
+    "chargeType": "DC",
+    "minKw": 120.0,
+    "maxKw": 250.0,
+    "offPeakAudPerKwh": 0.52,
+    "peakAudPerKwh": 0.72,
+    "peakHoursLocal": "16:00-20:00"
+  }
+]

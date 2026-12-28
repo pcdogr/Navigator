@@ -1,0 +1,7 @@
+# 复制为 .dev.vars 后填入真实密钥（严禁提交 .dev.vars 到 Git）
+TFNSW_API_KEY=your_tfnsw_opendata_apikey
+FUELCHECK_CLIENT_ID=your_fuelcheck_client_id
+FUELCHECK_CLIENT_SECRET=your_fuelcheck_client_secret
+OCM_API_KEY=your_openchargemap_apikey
+ROUTING_API_KEY=your_google_routes_or_tomtom_apikey
+ROUTING_PROVIDER=MOCK

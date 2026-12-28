@@ -1,0 +1,57 @@
+{
+  "timezone": "Australia/Sydney",
+  "schoolZoneWindows": [
+    {
+      "start": "08:00",
+      "end": "09:30"
+    },
+    {
+      "start": "14:30",
+      "end": "16:00"
+    }
+  ],
+  "schoolTerms": [
+    {
+      "name": "NSW 2027 Term 1 (Eastern)",
+      "start": "2027-02-01",
+      "end": "2027-04-09"
+    },
+    {
+      "name": "NSW 2027 Term 2",
+      "start": "2027-04-27",
+      "end": "2027-07-02"
+    },
+    {
+      "name": "NSW 2027 Term 3",
+      "start": "2027-07-19",
+      "end": "2027-09-24"
+    },
+    {
+      "name": "NSW 2027 Term 4",
+      "start": "2027-10-11",
+      "end": "2027-12-20"
+    }
+  ],
+  "doubleDemeritPeriods": [
+    {
+      "name": "Christmas / New Year 2026-2027",
+      "start": "2026-12-24",
+      "end": "2027-01-03"
+    },
+    {
+      "name": "Australia Day 2027",
+      "start": "2027-01-22",
+      "end": "2027-01-26"
+    },
+    {
+      "name": "Easter 2027",
+      "start": "2027-03-25",
+      "end": "2027-03-29"
+    },
+    {
+      "name": "ANZAC Day 2027",
+      "start": "2027-04-23",
+      "end": "2027-04-26"
+    }
+  ]
+}

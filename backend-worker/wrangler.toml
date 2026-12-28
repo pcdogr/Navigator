@@ -1,0 +1,20 @@
+name = "au-phev-copilot-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ENVIRONMENT = "development"
+STATIC_BUNDLE_VERSION = "2026.12.29.01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "phev_copilot_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# 每 2 分钟拉取 Live Traffic Hazards，每 10 分钟增量拉取 FuelCheck
+[triggers]
+crons = [
+  "*/2 * * * *",
+  "*/10 * * * *",
+  "0 17 * * 0"
+]

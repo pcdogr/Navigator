@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">澳洲插混副驾</string>
+    <string name="notif_channel_name">副驾后台守护通道</string>
+    <string name="notif_channel_desc">保持 1Hz GPS 与高罚款预警在后台持续运行</string>
+    <string name="notif_guard_title">AU PHEV 副驾守护运行中</string>
+    <string name="notif_guard_body">P0 测速与高罚款点位实时监控已开启</string>
+    <string name="nav_planner">选站规划</string>
+    <string name="nav_copilot">副驾守护</string>
+    <string name="nav_profiles">我的车型</string>
+    <string name="nav_settings">设置</string>
+</resources>
