@@ -5,7 +5,11 @@ import {
   RoutePlanRequest,
   TrafficHazardDto,
 } from "../types";
-import { createRoutingProvider } from "../services/routingProvider";
+import {
+  createRoutingProvider,
+  estimateGeometricDetour,
+  MockRoutingProvider,
+} from "../services/routingProvider";
 import {
   computeEvPriceCeilingAudPerKwh,
   computeMedian,
@@ -57,11 +61,11 @@ interface HazardDbRow {
 
 /**
  * POST /v1/route/plan
- * 三层漏斗选站流程：
- * 1. RoutingProvider 获取基础路线 Polyline、总里程与总耗时
- * 2. 沿路线走廊包围盒查询 D1 油站、充电桩与有效路况事件，并以走廊垂直距离 <= corridorKm 精确过滤
- * 3. 取沿途油站中位价为 refFuelPriceAud，计算物理电价红线 p_elec_max 剪枝明显亏本的高价充电桩，
- *    按乐观绕路成本取每类 Top N 候选站，再做局部前后 ~8 km 锚点真实绕路 (deltaKm, deltaDetourMin) 计算
+ * 三层漏斗选站流程（含外部算路 API 调用节流）：
+ * 1. RoutingProvider 获取基础路线 Polyline、总里程与总耗时（外部接口异常时自动平滑降级到几何算路）
+ * 2. 沿走廊包围盒查询 D1 油站、充电桩与有效路况事件，并以垂直距离 <= corridorKm 精确过滤
+ * 3. 取沿途油站中位价计算物理电价红线 p_elec_max 剪枝明显亏本的高价充电桩；
+ *    对紧贴主路 (perpKm <= 0.25 km) 的站点直接用毫秒级几何匝道估算，仅对偏离主路的每类前 3 名高潜力站点调用外部局部算路。
  */
 planRoute.post("/plan", async (c) => {
   let body: RoutePlanRequest;
@@ -95,16 +99,30 @@ planRoute.post("/plan", async (c) => {
     (body.connectors ?? ["Type2", "CCS2"]).map((s) => s.trim().toLowerCase())
   );
 
-  // Step 1: 获取基础路线
-  const routingProvider = createRoutingProvider(c.env);
-  const baseRoute = await routingProvider.computeBaseRoute(
-    body.origin,
-    body.destination
-  );
+  // Step 1: 获取基础路线（外部 Provider 失败时自动回退 Mock 兜底）
+  let routingProvider = createRoutingProvider(c.env);
+  let baseRoute;
+  try {
+    baseRoute = await routingProvider.computeBaseRoute(
+      body.origin,
+      body.destination
+    );
+  } catch (err) {
+    console.warn(
+      `[planRoute] ${routingProvider.name} base route failed, falling back to MOCK:`,
+      err
+    );
+    routingProvider = new MockRoutingProvider();
+    baseRoute = await routingProvider.computeBaseRoute(
+      body.origin,
+      body.destination
+    );
+  }
+
   const bbox = computeRouteBoundingBox(baseRoute.points, corridorKm);
   const nowMs = Date.now();
 
-  // Step 2: 并行查询走廊包围盒内的油站、充电站与实时路况
+  // Step 2: 并行查询包围盒内的油站、充电站与实时路况（全州真实数据下适当放宽初筛窗口至 400 条再投影精筛）
   const [fuelRes, evRes, hazardRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT s.station_code AS id, s.name, s.brand, s.lat, s.lng,
@@ -115,7 +133,7 @@ planRoute.post("/plan", async (c) => {
          AND s.lat BETWEEN ? AND ?
          AND s.lng BETWEEN ? AND ?
        ORDER BY p.price_cents ASC
-       LIMIT 80`
+       LIMIT 400`
     )
       .bind(fuelGrade, bbox.minLat, bbox.maxLat, bbox.minLng, bbox.maxLng)
       .all<FuelDbRow>(),
@@ -129,7 +147,7 @@ planRoute.post("/plan", async (c) => {
        LEFT JOIN ev_operator_tariffs t ON e.operator_key = t.operator_key
        WHERE e.lat BETWEEN ? AND ?
          AND e.lng BETWEEN ? AND ?
-       LIMIT 80`
+       LIMIT 250`
     )
       .bind(bbox.minLat, bbox.maxLat, bbox.minLng, bbox.maxLng)
       .all<EvDbRow>(),
@@ -138,13 +156,14 @@ planRoute.post("/plan", async (c) => {
        FROM traffic_hazards
        WHERE lat BETWEEN ? AND ?
          AND lng BETWEEN ? AND ?
-         AND (expires_at IS NULL OR expires_at > ?)`
+         AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY updated_at DESC
+       LIMIT 150`
     )
       .bind(bbox.minLat, bbox.maxLat, bbox.minLng, bbox.maxLng, nowMs)
       .all<HazardDbRow>(),
   ]);
 
-  // 走廊精确几何投影过滤 (perpKm <= corridorKm)
   const projectedFuels = (fuelRes.results ?? [])
     .map((row) => {
       const proj = projectPointOntoRoute(
@@ -167,19 +186,33 @@ planRoute.post("/plan", async (c) => {
     evKwhPer100km
   );
 
-  // Step 3A: 下界乐观成本排序筛选 Top N 油站
-  const topFuelPrelim = projectedFuels
+  // 确保顺路基准站（距离路线最近的油站）也包含在候选集中，便于客户端做净省对比
+  const onRouteBaselineFuel = [...projectedFuels].sort(
+    (a, b) => a.proj.perpKm - b.proj.perpKm
+  )[0];
+
+  const sortedByOptimistic = projectedFuels
     .map(({ row, proj }) => {
       const unitPriceAud = row.priceCents / 100.0;
       const optimisticDetourKm = proj.perpKm * 2.0 * 1.25;
-      // 乐观评分（单价 + 绕路每升分摊近似）
       const optimisticScore = unitPriceAud + optimisticDetourKm * 0.015;
       return { row, proj, unitPriceAud, optimisticScore };
     })
-    .sort((a, b) => a.optimisticScore - b.optimisticScore)
-    .slice(0, maxPerType);
+    .sort((a, b) => a.optimisticScore - b.optimisticScore);
 
-  // Step 3B: 接口匹配 + 物理电价红线剪枝筛选 Top N 充电桩
+  const topFuelPrelim = sortedByOptimistic.slice(0, maxPerType);
+  if (
+    onRouteBaselineFuel &&
+    !topFuelPrelim.some((f) => f.row.id === onRouteBaselineFuel.row.id)
+  ) {
+    topFuelPrelim[topFuelPrelim.length - 1] = {
+      row: onRouteBaselineFuel.row,
+      proj: onRouteBaselineFuel.proj,
+      unitPriceAud: onRouteBaselineFuel.row.priceCents / 100.0,
+      optimisticScore: onRouteBaselineFuel.row.priceCents / 100.0,
+    };
+  }
+
   const nowDate = new Date();
   const topEvPrelim = (evRes.results ?? [])
     .map((row) => {
@@ -217,7 +250,6 @@ planRoute.post("/plan", async (c) => {
 
       return { row, proj, connectorMatched, unitPriceAud, priceSource };
     })
-    // 保留 <= 电价红线（预留 12% 浮动供客户端展示“高于红线被拒”对比解释，同时剪除极端离谱或远距离桩）
     .filter(
       (item) =>
         item.connectorMatched &&
@@ -231,7 +263,8 @@ planRoute.post("/plan", async (c) => {
     })
     .slice(0, maxPerType);
 
-  // Step 4: 对入围 Top 候选站执行局部前后 ~8 km 锚点绕路计算
+  // Step 4: 局部前后 ~8 km 锚点绕路计算（仅对偏离主路 > 0.25 km 的前 3 名高潜力站点调用外部算路 API 节省配额）
+  let fuelExternalDetourCalls = 0;
   const fuelCandidatesPromise = Promise.all(
     topFuelPrelim.map(async ({ row, proj, unitPriceAud }) => {
       const anchors = extractLocalAnchors(
@@ -239,34 +272,48 @@ planRoute.post("/plan", async (c) => {
         proj.routeProgressKm,
         8.0
       );
-      const detour = await routingProvider.computeDetour(
-        anchors.before,
-        { lat: row.lat, lng: row.lng },
-        anchors.after,
-        anchors.baseSegmentKm
-      );
+      const useExternalApi =
+        routingProvider.name !== "MOCK" &&
+        proj.perpKm > 0.25 &&
+        fuelExternalDetourCalls < 3;
+      if (useExternalApi) fuelExternalDetourCalls++;
+
+      const detour = useExternalApi
+        ? await routingProvider.computeDetour(
+            anchors.before,
+            { lat: row.lat, lng: row.lng },
+            anchors.after,
+            anchors.baseSegmentKm
+          )
+        : estimateGeometricDetour(
+            anchors.before,
+            { lat: row.lat, lng: row.lng },
+            anchors.after,
+            anchors.baseSegmentKm
+          );
+
       const rightTurnPenalty =
         proj.isRightHandSideOfTravel && proj.perpKm >= 0.05 && proj.perpKm <= 1.2;
 
-      const dto: EnergyCandidateDto = {
+      return {
         id: `fuel_${row.id}`,
-        mode: "FUEL",
+        mode: "FUEL" as const,
         name: row.name,
         brand: row.brand,
         lat: row.lat,
         lng: row.lng,
         unitPriceAud: Number(unitPriceAud.toFixed(3)),
-        priceSource: "LIVE_FUELCHECK",
+        priceSource: "LIVE_FUELCHECK" as const,
         priceUpdatedAt: row.priceUpdatedAt,
         routeProgressKm: proj.routeProgressKm,
         deltaKm: detour.deltaKm,
         deltaDetourMin: detour.deltaDetourMin,
         rightTurnPenalty,
       };
-      return dto;
     })
   );
 
+  let evExternalDetourCalls = 0;
   const evCandidatesPromise = Promise.all(
     topEvPrelim.map(async ({ row, proj, unitPriceAud, priceSource }) => {
       const anchors = extractLocalAnchors(
@@ -274,18 +321,32 @@ planRoute.post("/plan", async (c) => {
         proj.routeProgressKm,
         8.0
       );
-      const detour = await routingProvider.computeDetour(
-        anchors.before,
-        { lat: row.lat, lng: row.lng },
-        anchors.after,
-        anchors.baseSegmentKm
-      );
+      const useExternalApi =
+        routingProvider.name !== "MOCK" &&
+        proj.perpKm > 0.25 &&
+        evExternalDetourCalls < 3;
+      if (useExternalApi) evExternalDetourCalls++;
+
+      const detour = useExternalApi
+        ? await routingProvider.computeDetour(
+            anchors.before,
+            { lat: row.lat, lng: row.lng },
+            anchors.after,
+            anchors.baseSegmentKm
+          )
+        : estimateGeometricDetour(
+            anchors.before,
+            { lat: row.lat, lng: row.lng },
+            anchors.after,
+            anchors.baseSegmentKm
+          );
+
       const rightTurnPenalty =
         proj.isRightHandSideOfTravel && proj.perpKm >= 0.05 && proj.perpKm <= 1.2;
 
-      const dto: EnergyCandidateDto = {
+      return {
         id: `ev_${row.id}`,
-        mode: "CHARGE",
+        mode: "CHARGE" as const,
         name: row.name,
         brand: row.operatorName || row.operatorKey,
         lat: row.lat,
@@ -300,7 +361,6 @@ planRoute.post("/plan", async (c) => {
         isDc: Boolean(row.isDc),
         rightTurnPenalty,
       };
-      return dto;
     })
   );
 
@@ -309,13 +369,13 @@ planRoute.post("/plan", async (c) => {
     evCandidatesPromise,
   ]);
 
-  // 过滤走廊内 <= corridorKm 的实时突发事件
   const hazards: TrafficHazardDto[] = (hazardRes.results ?? [])
     .filter(
       (h) =>
         projectPointOntoRoute({ lat: h.lat, lng: h.lng }, baseRoute.points)
-          .perpKm <= Math.max(corridorKm, 3.0)
+          .perpKm <= Math.min(corridorKm, 2.5)
     )
+    .slice(0, 20)
     .map((h) => ({
       id: h.id,
       type: h.type,

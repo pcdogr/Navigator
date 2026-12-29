@@ -11,6 +11,7 @@ import {
 } from "../src/utils/geo";
 import { MockRoutingProvider } from "../src/services/routingProvider";
 import { classifyAustralianEvOperator } from "../src/jobs/syncStaticData";
+import { parseAustralianDateTime } from "../src/jobs/syncFuelCheck";
 
 describe("Geo & PHEV Energy Utilities", () => {
   it("encodes and decodes Google polylines losslessly within 1e-5 deg", () => {
@@ -30,7 +31,6 @@ describe("Geo & PHEV Energy Utilities", () => {
   });
 
   it("computes physical EV price ceiling formula accurately", () => {
-    // 6.0 L/100km * $1.90/L * 0.90 / 17.5 kWh/100km = $0.5863/kWh
     const ceiling = computeEvPriceCeilingAudPerKwh(6.0, 1.9, 0.9, 17.5);
     assert.ok(Math.abs(ceiling - 0.5863) < 0.002);
   });
@@ -67,12 +67,10 @@ describe("Geo & PHEV Energy Utilities", () => {
       peakAudPerKwh: 0.6,
       peakHoursLocal: "16:00-20:00",
     };
-    // 2027-02-10T07:00:00Z == 18:00 AEDT (Sydney UTC+11) -> Peak
     const peakCheck = resolveTariffAudPerKwh(tariff, new Date("2027-02-10T07:00:00Z"));
     assert.equal(peakCheck.isPeak, true);
     assert.equal(peakCheck.priceAud, 0.6);
 
-    // 2027-02-10T01:00:00Z == 12:00 AEDT -> Off-Peak
     const offPeakCheck = resolveTariffAudPerKwh(tariff, new Date("2027-02-10T01:00:00Z"));
     assert.equal(offPeakCheck.isPeak, false);
     assert.equal(offPeakCheck.priceAud, 0.48);
@@ -86,8 +84,8 @@ describe("Geo & PHEV Energy Utilities", () => {
   it("generates realistic M1 corridor route via MockRoutingProvider", async () => {
     const provider = new MockRoutingProvider();
     const res = await provider.computeBaseRoute(
-      { lat: -33.7275, lng: 151.213 }, // Belrose
-      { lat: -32.785, lng: 151.312 }   // Hunter Valley
+      { lat: -33.7275, lng: 151.213 },
+      { lat: -32.785, lng: 151.312 }
     );
     assert.ok(res.polyline.length > 20);
     assert.ok(res.distanceKm > 110 && res.distanceKm < 210);
@@ -102,5 +100,18 @@ describe("Geo & PHEV Energy Utilities", () => {
     const evie = classifyAustralianEvOperator("Evie Networks", "$0.68/kWh", true);
     assert.equal(evie.operatorKey, "evie_dc");
     assert.equal(evie.overridePriceAud, 0.68);
+  });
+
+  it("parses Australian DD/MM/YYYY HH:mm:ss FuelCheck dates without swapping day and month", () => {
+    const dec26 = parseAustralianDateTime("26/12/2026 23:30:48");
+    const d1 = new Date(dec26);
+    assert.equal(d1.getUTCFullYear(), 2026);
+    assert.equal(d1.getUTCMonth(), 11); // December (0-indexed)
+    assert.equal(d1.getUTCDate(), 26);
+
+    const dec05 = parseAustralianDateTime("05/12/2026 09:15:00");
+    const d2 = new Date(dec05);
+    assert.equal(d2.getUTCMonth(), 11); // Must be December (11), NOT May (4)!
+    assert.equal(d2.getUTCDate(), 5);
   });
 });

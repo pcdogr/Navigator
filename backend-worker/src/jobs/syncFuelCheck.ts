@@ -29,9 +29,9 @@ interface FuelCheckPayload {
 }
 
 /**
- * 定时任务（每 10 分钟）：对接 API.NSW FuelPriceCheck v2 同步实时油价并参数化写入 D1。
- * - 冷启动（数据库尚无同步标记）自动调用 `/FuelPriceCheck/v2/fuel/prices` 拉取全量站点与价格；
- * - 常规增量调用 `/FuelPriceCheck/v2/fuel/prices/new` 拉取最新变动。
+ * 定时任务（每 30 分钟，控制在 API.NSW 2,500 次/月免费配额内）：
+ * 对接 API.NSW FuelPriceCheck v2 同步实时油站与油价，采用多值参数化批量 INSERT（每语句 <= 80 参数），
+ * 支持数秒内将全州 3,300+ 座油站与 10,600+ 条实时油价安全写入 D1。
  */
 export async function syncFuelCheckJob(env: Env): Promise<void> {
   if (!env.FUELCHECK_CLIENT_ID || !env.FUELCHECK_CLIENT_SECRET) {
@@ -77,68 +77,136 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
   }
 
   const payload = (await res.json()) as FuelCheckPayload;
-  const stations = extractArray(payload.stations);
-  const prices = extractArray(payload.prices);
+  const rawStations = extractArray(payload.stations);
+  const rawPrices = extractArray(payload.prices);
   const nowMs = Date.now();
 
-  const stationStatements: D1PreparedStatement[] = [];
-  for (const st of stations) {
+  // 1. 按主键 station_code 去重油站，构建多值参数化批量 INSERT (10 行 x 8 列 = 80 参数 <= D1 100 上限)
+  const stationMap = new Map<
+    string,
+    {
+      code: string;
+      state: string;
+      brand: string;
+      name: string;
+      address: string | null;
+      lat: number;
+      lng: number;
+    }
+  >();
+
+  for (const st of rawStations) {
     const lat = st.location?.latitude;
     const lng = st.location?.longitude;
-    if (typeof lat !== "number" || typeof lng !== "number" || !st.code) {
+    if (
+      typeof lat !== "number" ||
+      typeof lng !== "number" ||
+      st.code === undefined ||
+      st.code === null
+    ) {
       continue;
+    }
+    const code = String(st.code).trim();
+    if (!code) continue;
+    stationMap.set(code, {
+      code,
+      state: st.state || "NSW",
+      brand: st.brand || "Independent",
+      name: st.name || `Station ${code}`,
+      address: st.address || null,
+      lat,
+      lng,
+    });
+  }
+
+  const uniqueStations = Array.from(stationMap.values());
+  const stationStatements: D1PreparedStatement[] = [];
+  const STATION_ROWS_PER_STMT = 10; // 10 * 8 = 80 bindings
+  for (let i = 0; i < uniqueStations.length; i += STATION_ROWS_PER_STMT) {
+    const group = uniqueStations.slice(i, i + STATION_ROWS_PER_STMT);
+    const placeholders = group.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+    const binds: Array<string | number | null> = [];
+    for (const s of group) {
+      binds.push(s.code, s.state, s.brand, s.name, s.address, s.lat, s.lng, nowMs);
     }
     stationStatements.push(
       env.DB.prepare(
         `INSERT INTO fuel_stations (station_code, state, brand, name, address, lat, lng, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES ${placeholders}
          ON CONFLICT(station_code) DO UPDATE SET
+           state = excluded.state,
            brand = excluded.brand,
            name = excluded.name,
            address = excluded.address,
            lat = excluded.lat,
            lng = excluded.lng,
            updated_at = excluded.updated_at`
-      ).bind(
-        String(st.code),
-        st.state || "NSW",
-        st.brand || "Independent",
-        st.name || `Station ${st.code}`,
-        st.address || null,
-        lat,
-        lng,
-        nowMs
-      )
+      ).bind(...binds)
     );
   }
+  await executeInChunks(env.DB, stationStatements, 40);
 
-  const priceStatements: D1PreparedStatement[] = [];
-  for (const pr of prices) {
-    if (!pr.stationcode || !pr.fueltype || typeof pr.price !== "number") {
+  // 2. 加载已知油站代码集合，确保增量油价不会触发外键约束错误
+  const knownCodes = new Set<string>(stationMap.keys());
+  if (!isColdStart || knownCodes.size === 0) {
+    const existingRows = await env.DB.prepare(
+      `SELECT station_code FROM fuel_stations`
+    ).all<{ station_code: string }>();
+    for (const r of existingRows.results ?? []) {
+      knownCodes.add(r.station_code);
+    }
+  }
+
+  // 3. 按复合主键 (station_code, fuel_type) 去重油价，多值参数化批量 INSERT (20 行 x 4 列 = 80 参数)
+  const priceMap = new Map<
+    string,
+    { code: string; fuelType: string; price: number; updatedTs: number }
+  >();
+  for (const pr of rawPrices) {
+    if (
+      pr.stationcode === undefined ||
+      pr.stationcode === null ||
+      !pr.fueltype ||
+      typeof pr.price !== "number" ||
+      pr.price <= 0
+    ) {
       continue;
     }
-    const parsedTs = pr.lastupdated ? Date.parse(pr.lastupdated) : NaN;
-    const updatedTs = Number.isNaN(parsedTs) ? nowMs : parsedTs;
+    const code = String(pr.stationcode).trim();
+    if (!knownCodes.has(code)) continue;
+    const fuelType = pr.fueltype.trim().toUpperCase();
+    const updatedTs = parseAustralianDateTime(pr.lastupdated, nowMs);
+    priceMap.set(`${code}__${fuelType}`, {
+      code,
+      fuelType,
+      price: pr.price,
+      updatedTs,
+    });
+  }
+
+  const uniquePrices = Array.from(priceMap.values());
+  const priceStatements: D1PreparedStatement[] = [];
+  const PRICE_ROWS_PER_STMT = 20; // 20 * 4 = 80 bindings
+  for (let i = 0; i < uniquePrices.length; i += PRICE_ROWS_PER_STMT) {
+    const group = uniquePrices.slice(i, i + PRICE_ROWS_PER_STMT);
+    const placeholders = group.map(() => "(?, ?, ?, ?)").join(", ");
+    const binds: Array<string | number> = [];
+    for (const p of group) {
+      binds.push(p.code, p.fuelType, p.price, p.updatedTs);
+    }
     priceStatements.push(
       env.DB.prepare(
         `INSERT INTO fuel_prices (station_code, fuel_type, price_cents, last_updated)
-         VALUES (?, ?, ?, ?)
+         VALUES ${placeholders}
          ON CONFLICT(station_code, fuel_type) DO UPDATE SET
            price_cents = excluded.price_cents,
            last_updated = excluded.last_updated`
-      ).bind(
-        String(pr.stationcode),
-        pr.fueltype.toUpperCase(),
-        pr.price,
-        updatedTs
-      )
+      ).bind(...binds)
     );
   }
+  await executeInChunks(env.DB, priceStatements, 40);
 
-  await executeInChunks(env.DB, stationStatements, 60);
-  await executeInChunks(env.DB, priceStatements, 60);
-
-  if (isColdStart && stationStatements.length > 0) {
+  if (isColdStart && uniqueStations.length > 0) {
     await env.DB.prepare(
       `INSERT OR REPLACE INTO sync_metadata (meta_key, meta_value, updated_at) VALUES (?, ?, ?)`
     )
@@ -147,8 +215,41 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
   }
 
   console.log(
-    `[syncFuelCheck] Synced ${stationStatements.length} stations and ${priceStatements.length} fuel prices (coldStart=${isColdStart}).`
+    `[syncFuelCheck] Synced ${uniqueStations.length} stations and ${uniquePrices.length} fuel prices (coldStart=${isColdStart}).`
   );
+}
+
+/**
+ * 解析澳洲 FuelCheck 日期格式 `"DD/MM/YYYY HH:mm:ss"`（避免 JS Date.parse 将日月颠倒或返回 NaN）。
+ */
+export function parseAustralianDateTime(
+  raw?: string | null,
+  fallbackMs: number = Date.now()
+): number {
+  if (!raw || typeof raw !== "string") return fallbackMs;
+  const trimmed = raw.trim();
+  const auMatch = trimmed.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i
+  );
+  if (auMatch) {
+    const day = Number(auMatch[1]);
+    const month = Number(auMatch[2]);
+    const year = Number(auMatch[3]);
+    let hour = Number(auMatch[4] ?? "0");
+    const minute = Number(auMatch[5] ?? "0");
+    const second = Number(auMatch[6] ?? "0");
+    const meridiem = auMatch[7]?.toUpperCase();
+
+    if (meridiem === "PM" && hour < 12) hour += 12;
+    if (meridiem === "AM" && hour === 12) hour = 0;
+
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month - 1, day, hour, minute, second);
+    }
+  }
+
+  const isoParsed = Date.parse(trimmed);
+  return Number.isNaN(isoParsed) ? fallbackMs : isoParsed;
 }
 
 async function getFuelCheckAccessToken(
@@ -197,7 +298,6 @@ function extractArray<T>(input?: { items?: T[] } | T[]): T[] {
 }
 
 function formatOneGovTimestamp(date: Date): string {
-  // DD/MM/YYYY HH:mm:ss A (UTC)
   const pad = (n: number) => String(n).padStart(2, "0");
   const d = pad(date.getUTCDate());
   const m = pad(date.getUTCMonth() + 1);
@@ -213,7 +313,7 @@ function formatOneGovTimestamp(date: Date): string {
 export async function executeInChunks(
   db: D1Database,
   statements: D1PreparedStatement[],
-  chunkSize = 60
+  chunkSize = 50
 ): Promise<void> {
   for (let i = 0; i < statements.length; i += chunkSize) {
     const slice = statements.slice(i, i + chunkSize);

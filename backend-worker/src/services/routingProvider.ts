@@ -304,7 +304,7 @@ export function createRoutingProvider(env: Env): RoutingProvider {
   return new MockRoutingProvider();
 }
 
-function estimateGeometricDetour(
+export function estimateGeometricDetour(
   before: LatLng,
   stop: LatLng,
   after: LatLng,

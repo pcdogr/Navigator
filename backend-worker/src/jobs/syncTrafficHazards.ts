@@ -16,8 +16,10 @@ interface GeoJsonFeature {
     mainCategory?: string;
     impactingNetwork?: boolean;
     isMajor?: boolean;
+    ended?: boolean;
     end?: number | string;
     lastUpdated?: number | string;
+    roads?: Array<{ mainStreet?: string; suburb?: string }>;
   };
 }
 
@@ -28,13 +30,15 @@ interface GeoJsonCollection {
 const HAZARD_ENDPOINTS: Array<{ path: string; defaultType: string }> = [
   { path: "incident/open", defaultType: "ACCIDENT" },
   { path: "roadwork/open", defaultType: "ROADWORK" },
+  { path: "majorevent/open", defaultType: "CLOSURE" },
   { path: "fire/open", defaultType: "FIRE" },
   { path: "flood/open", defaultType: "FLOOD" },
   { path: "alpine/open", defaultType: "CLOSURE" },
 ];
 
 /**
- * 定时任务（每 2 分钟）：拉取 TfNSW Live Traffic Hazards GeoJSON，参数化刷新 traffic_hazards 并清理过期记录。
+ * 定时任务（每 2 分钟）：拉取 TfNSW Live Traffic Hazards 多源 GeoJSON，
+ * 过滤 `ended === true` 已解除事件，采用多值参数化批量写入 `traffic_hazards` 并清理过期记录。
  */
 export async function syncTrafficHazardsJob(env: Env): Promise<void> {
   if (!env.TFNSW_API_KEY) {
@@ -43,7 +47,20 @@ export async function syncTrafficHazardsJob(env: Env): Promise<void> {
   }
 
   const nowMs = Date.now();
-  const statements: D1PreparedStatement[] = [];
+  const hazardMap = new Map<
+    string,
+    {
+      id: string;
+      type: string;
+      severity: string;
+      lat: number;
+      lng: number;
+      headline: string;
+      advice: string | null;
+      expiresAt: number | null;
+      updatedAt: number;
+    }
+  >();
 
   for (const feed of HAZARD_ENDPOINTS) {
     try {
@@ -65,58 +82,97 @@ export async function syncTrafficHazardsJob(env: Env): Promise<void> {
 
       const geojson = (await res.json()) as GeoJsonCollection;
       for (const feat of geojson.features ?? []) {
+        const props = feat.properties ?? {};
+        if (props.ended === true) continue;
+
         const coords = extractFirstLngLat(feat.geometry?.coordinates);
         if (!coords) continue;
         const [lng, lat] = coords;
         const id = `tfnsw_${feat.id ?? `${feed.defaultType}_${lat}_${lng}`}`;
-        const props = feat.properties ?? {};
 
-        const headline =
-          props.headline ||
+        const baseTitle =
           props.displayName ||
+          props.headline ||
           `${feed.defaultType} reported on NSW road network`;
+        const primaryRoad = props.roads?.[0];
+        const locLabel = [primaryRoad?.mainStreet, primaryRoad?.suburb]
+          .filter(Boolean)
+          .join(", ");
+        const headline =
+          locLabel && !baseTitle.toLowerCase().includes(locLabel.toLowerCase())
+            ? `${baseTitle} — ${locLabel}`
+            : baseTitle;
         const advice =
-          [props.adviceA, props.adviceB].filter(Boolean).join(". ") || null;
+          [props.adviceA, props.adviceB]
+            .map((s) => s?.trim())
+            .filter(Boolean)
+            .join(". ") || null;
         const severity =
           props.isMajor || props.impactingNetwork ? "HIGH" : "MEDIUM";
         const expiresAt = parseOptionalTimestamp(props.end);
-        const updatedAt = parseOptionalTimestamp(props.lastUpdated) ?? nowMs;
+        if (expiresAt !== null && expiresAt < nowMs) continue;
+        // 记录本次仍在 /open 活跃列表中的刷新时间，当事件从 /open 消失超过 30 分钟后自动清理
+        const updatedAt = nowMs;
 
-        statements.push(
-          env.DB.prepare(
-            `INSERT INTO traffic_hazards (id, hazard_type, severity, lat, lng, headline, advice, expires_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               hazard_type = excluded.hazard_type,
-               severity = excluded.severity,
-               lat = excluded.lat,
-               lng = excluded.lng,
-               headline = excluded.headline,
-               advice = excluded.advice,
-               expires_at = excluded.expires_at,
-               updated_at = excluded.updated_at`
-          ).bind(
-            id,
-            feed.defaultType,
-            severity,
-            lat,
-            lng,
-            headline,
-            advice,
-            expiresAt,
-            updatedAt
-          )
-        );
+        hazardMap.set(id, {
+          id,
+          type: feed.defaultType,
+          severity,
+          lat,
+          lng,
+          headline,
+          advice,
+          expiresAt,
+          updatedAt,
+        });
       }
     } catch (err) {
       console.error(`[syncTrafficHazards] Failed feed ${feed.path}:`, err);
     }
   }
 
-  await executeInChunks(env.DB, statements, 60);
+  const rows = Array.from(hazardMap.values());
+  const statements: D1PreparedStatement[] = [];
+  const ROWS_PER_STMT = 10; // 10 * 9 = 90 bindings <= 100
+  for (let i = 0; i < rows.length; i += ROWS_PER_STMT) {
+    const group = rows.slice(i, i + ROWS_PER_STMT);
+    const placeholders = group
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .join(", ");
+    const binds: Array<string | number | null> = [];
+    for (const r of group) {
+      binds.push(
+        r.id,
+        r.type,
+        r.severity,
+        r.lat,
+        r.lng,
+        r.headline,
+        r.advice,
+        r.expiresAt,
+        r.updatedAt
+      );
+    }
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO traffic_hazards (id, hazard_type, severity, lat, lng, headline, advice, expires_at, updated_at)
+         VALUES ${placeholders}
+         ON CONFLICT(id) DO UPDATE SET
+           hazard_type = excluded.hazard_type,
+           severity = excluded.severity,
+           lat = excluded.lat,
+           lng = excluded.lng,
+           headline = excluded.headline,
+           advice = excluded.advice,
+           expires_at = excluded.expires_at,
+           updated_at = excluded.updated_at`
+      ).bind(...binds)
+    );
+  }
 
-  // 清理已过期或超过 30 分钟未刷新的实时突发事件（保留无过期时间的开发种子仅当没有线上数据同步时）
-  if (statements.length > 0) {
+  await executeInChunks(env.DB, statements, 40);
+
+  if (rows.length > 0) {
     const staleCutoffMs = nowMs - 30 * 60 * 1000;
     await env.DB.prepare(
       `DELETE FROM traffic_hazards
@@ -128,7 +184,7 @@ export async function syncTrafficHazardsJob(env: Env): Promise<void> {
   }
 
   console.log(
-    `[syncTrafficHazards] Upserted ${statements.length} active NSW traffic hazards.`
+    `[syncTrafficHazards] Upserted ${rows.length} active NSW traffic hazards.`
   );
 }
 
@@ -141,7 +197,7 @@ function extractFirstLngLat(coords: unknown): [number, number] | null {
 }
 
 function parseOptionalTimestamp(val?: number | string): number | null {
-  if (val === undefined || val === null) return null;
+  if (val === undefined || val === null || val === "") return null;
   if (typeof val === "number") return val > 1e11 ? val : val * 1000;
   const parsed = Date.parse(val);
   return Number.isNaN(parsed) ? null : parsed;

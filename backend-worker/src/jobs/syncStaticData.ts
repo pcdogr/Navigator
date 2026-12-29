@@ -29,9 +29,8 @@ export async function syncStaticDataJob(env: Env): Promise<void> {
     return;
   }
 
-  // 拉取悉尼及新州核心走廊周边充电站点
   const url =
-    "https://api.openchargemap.io/v3/poi/?output=json&countrycode=AU&latitude=-33.4&longitude=151.3&distance=260&distanceunit=KM&maxresults=500&compact=false&verbose=false";
+    "https://api.openchargemap.io/v3/poi/?output=json&countrycode=AU&latitude=-33.4&longitude=151.3&distance=260&distanceunit=KM&maxresults=450&compact=false&verbose=false";
 
   const res = await fetch(url, {
     headers: {
@@ -46,7 +45,20 @@ export async function syncStaticDataJob(env: Env): Promise<void> {
 
   const pois = (await res.json()) as OcmPoi[];
   const nowMs = Date.now();
-  const statements: D1PreparedStatement[] = [];
+  const evMap = new Map<
+    string,
+    {
+      id: string;
+      operatorKey: string;
+      name: string;
+      lat: number;
+      lng: number;
+      maxKw: number;
+      isDc: number;
+      connectorsCsv: string;
+      overridePriceAud: number | null;
+    }
+  >();
 
   for (const poi of pois) {
     const lat = poi.AddressInfo?.Latitude;
@@ -83,11 +95,48 @@ export async function syncStaticDataJob(env: Env): Promise<void> {
       usageCost,
       Boolean(isDc)
     );
+    const id = `ocm_${poi.ID}`;
 
+    evMap.set(id, {
+      id,
+      operatorKey,
+      name: poi.AddressInfo?.Title || `EV Charger #${poi.ID}`,
+      lat,
+      lng,
+      maxKw,
+      isDc,
+      connectorsCsv: Array.from(connectorSet).join(","),
+      overridePriceAud,
+    });
+  }
+
+  const rows = Array.from(evMap.values());
+  const statements: D1PreparedStatement[] = [];
+  const ROWS_PER_STMT = 9; // 9 * 10 = 90 bindings <= 100
+  for (let i = 0; i < rows.length; i += ROWS_PER_STMT) {
+    const group = rows.slice(i, i + ROWS_PER_STMT);
+    const placeholders = group
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .join(", ");
+    const binds: Array<string | number | null> = [];
+    for (const r of group) {
+      binds.push(
+        r.id,
+        r.operatorKey,
+        r.name,
+        r.lat,
+        r.lng,
+        r.maxKw,
+        r.isDc,
+        r.connectorsCsv,
+        r.overridePriceAud,
+        nowMs
+      );
+    }
     statements.push(
       env.DB.prepare(
         `INSERT INTO ev_stations (id, operator_key, name, lat, lng, max_kw, is_dc, connectors_csv, override_price_aud, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES ${placeholders}
          ON CONFLICT(id) DO UPDATE SET
            operator_key = excluded.operator_key,
            name = excluded.name,
@@ -98,23 +147,12 @@ export async function syncStaticDataJob(env: Env): Promise<void> {
            connectors_csv = excluded.connectors_csv,
            override_price_aud = excluded.override_price_aud,
            updated_at = excluded.updated_at`
-      ).bind(
-        `ocm_${poi.ID}`,
-        operatorKey,
-        poi.AddressInfo?.Title || `EV Charger #${poi.ID}`,
-        lat,
-        lng,
-        maxKw,
-        isDc,
-        Array.from(connectorSet).join(","),
-        overridePriceAud,
-        nowMs
-      )
+      ).bind(...binds)
     );
   }
 
-  await executeInChunks(env.DB, statements, 60);
-  console.log(`[syncStaticData] Upserted ${statements.length} NSW EV stations from OCM.`);
+  await executeInChunks(env.DB, statements, 40);
+  console.log(`[syncStaticData] Upserted ${rows.length} NSW EV stations from OCM.`);
 }
 
 export function classifyAustralianEvOperator(
@@ -125,7 +163,6 @@ export function classifyAustralianEvOperator(
   const op = operatorTitle.toLowerCase();
   const costText = usageCost.toLowerCase();
 
-  // 解析明确的 $/kWh 单价（如 "$0.45/kWh" 或 "0.55 per kWh"）
   const priceMatch = costText.match(/\$?\s*(0\.\d{1,3})\s*(?:\/\s*kwh|per\s*kwh|aud)/i);
   let overridePriceAud: number | null = priceMatch ? Number(priceMatch[1]) : null;
   if (
