@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Australian speed-sign red ring -->
+    <path
+        android:fillColor="#D32F2F"
+        android:pathData="M54,24A30,30 0 1,1 54,84A30,30 0 1,1 54,24Z" />
+    <!-- Inner white dial -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,31A23,23 0 1,1 54,77A23,23 0 1,1 54,31Z" />
+    <!-- PHEV green/blue energy lightning bolt -->
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M57,36L43,56H53L50,72L65,51H55L57,36Z" />
+</vector>

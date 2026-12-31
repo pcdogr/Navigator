@@ -1,12 +1,15 @@
 {
   "name": "au-phev-copilot-worker",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --var ENVIRONMENT:development",
     "deploy": "wrangler deploy",
+    "deploy:auto": "powershell -ExecutionPolicy Bypass -File scripts/deploy-production.ps1",
+    "secrets:push": "wrangler secret bulk .dev.vars",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "sim:live": "node scripts/verify-live-corridors.mjs",
     "db:migrate:local": "wrangler d1 migrations apply phev_copilot_db --local",
     "db:migrate:remote": "wrangler d1 migrations apply phev_copilot_db --remote"
   },

@@ -30,6 +30,7 @@ data class VehicleProfileEntity(
 data class AlertPointEntity(
     @PrimaryKey val id: String,
     val type: String,
+    val state: String = "NSW",
     val lat: Double,
     val lng: Double,
     val gridKey: Long,

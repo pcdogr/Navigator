@@ -99,6 +99,7 @@ class SyncRepository @Inject constructor(
                         AlertPointEntity(
                             id = dto.id,
                             type = dto.type,
+                            state = dto.state.ifBlank { "NSW" },
                             lat = dto.lat,
                             lng = dto.lng,
                             gridKey = SpatialCorridorMatcher.toGridKey(dto.lat, dto.lng),
@@ -149,6 +150,7 @@ class SyncRepository @Inject constructor(
         data class Seed(
             val id: String,
             val type: String,
+            val state: String,
             val lat: Double,
             val lng: Double,
             val limit: Int?,
@@ -156,21 +158,28 @@ class SyncRepository @Inject constructor(
             val road: String
         )
         val seeds = listOf(
-            Seed("nsw_cam_1001", "FIXED_SPEED", -33.7512, 151.2681, 70, 185f, "Warringah Rd, Brookvale"),
-            Seed("nsw_cam_1002", "FIXED_SPEED", -33.6215, 151.1505, 90, 10f, "Pacific Hwy, Berowra (Northbound)"),
-            Seed("nsw_cam_1003", "FIXED_SPEED", -33.6218, 151.1502, 90, 190f, "Pacific Hwy, Berowra (Southbound)"),
-            Seed("nsw_cam_1004", "RED_LIGHT_SPEED", -33.7045, 151.0988, 60, 355f, "Pacific Hwy & George St, Hornsby"),
-            Seed("nsw_cam_1005", "PHONE_SEATBELT", -33.4250, 151.3180, 110, 15f, "M1 Pacific Mwy, Somersby"),
-            Seed("nsw_cam_1006", "P2P_START", -33.2550, 151.4020, 110, 20f, "M1 Pacific Mwy P2P Start, Wyong"),
-            Seed("nsw_cam_1007", "P2P_END", -33.1120, 151.4410, 110, 20f, "M1 Pacific Mwy P2P End, Morisset"),
-            Seed("nsw_cam_1008", "SCHOOL_ZONE", -33.7260, 151.2145, 40, null, "Forest Way School Zone, Belrose"),
-            Seed("nsw_cam_1009", "MOBILE_ZONE", -32.8340, 151.3560, 80, null, "Wine Country Dr, Cessnock")
+            Seed("nsw_cam_1001", "FIXED_SPEED", "NSW", -33.7512, 151.2681, 70, 185f, "Warringah Rd, Brookvale"),
+            Seed("nsw_cam_1002", "FIXED_SPEED", "NSW", -33.6215, 151.1505, 90, 10f, "Pacific Hwy, Berowra (Northbound)"),
+            Seed("nsw_cam_1003", "FIXED_SPEED", "NSW", -33.6218, 151.1502, 90, 190f, "Pacific Hwy, Berowra (Southbound)"),
+            Seed("nsw_cam_1004", "RED_LIGHT_SPEED", "NSW", -33.7045, 151.0988, 60, 355f, "Pacific Hwy & George St, Hornsby"),
+            Seed("nsw_cam_1005", "PHONE_SEATBELT", "NSW", -33.4250, 151.3180, 110, 15f, "M1 Pacific Mwy, Somersby"),
+            Seed("nsw_cam_1006", "P2P_START", "NSW", -33.2550, 151.4020, 110, 20f, "M1 Pacific Mwy P2P Start, Wyong"),
+            Seed("nsw_cam_1007", "P2P_END", "NSW", -33.1120, 151.4410, 110, 20f, "M1 Pacific Mwy P2P End, Morisset"),
+            Seed("nsw_cam_1008", "SCHOOL_ZONE", "NSW", -33.7260, 151.2145, 40, null, "Forest Way School Zone, Belrose"),
+            Seed("nsw_cam_1009", "MOBILE_ZONE", "NSW", -32.8340, 151.3560, 80, null, "Wine Country Dr, Cessnock"),
+            // South Australia (SA) Offline Safety Seeds
+            Seed("sa_mpdc_101", "PHONE_SEATBELT", "SA", -34.9182, 138.5635, 60, null, "South Rd, Torrensville (SA MPDC)"),
+            Seed("sa_mpdc_102", "PHONE_SEATBELT", "SA", -35.0235, 138.5592, 90, null, "North-South Mwy, Darlington (SA MPDC)"),
+            Seed("sa_p2p_201_s", "P2P_START", "SA", -34.9912, 138.7055, 90, 305f, "South Eastern Fwy Downhill P2P Start, Crafers"),
+            Seed("sa_p2p_201_e", "P2P_END", "SA", -34.9625, 138.6455, 90, 305f, "South Eastern Fwy Downhill P2P End, Tollgate"),
+            Seed("sa_sch_401", "SCHOOL_ZONE", "SA", -34.9465, 138.6230, 25, null, "Glen Osmond Rd School Zone, Parkside")
         )
         val ts = 1798500000000L
         return seeds.map { s ->
             AlertPointEntity(
                 id = s.id,
                 type = s.type,
+                state = s.state,
                 lat = s.lat,
                 lng = s.lng,
                 gridKey = SpatialCorridorMatcher.toGridKey(s.lat, s.lng),

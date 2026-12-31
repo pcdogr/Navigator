@@ -22,7 +22,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import au.phev.copilot.BuildConfig
 import au.phev.copilot.core.i18n.AppLanguage
+import au.phev.copilot.core.updater.AppUpdateManager
+import au.phev.copilot.core.updater.AppUpdateState
 import au.phev.copilot.data.preferences.UserSettings
 import au.phev.copilot.data.preferences.UserSettingsRepository
 import au.phev.copilot.data.repository.SyncRepository
@@ -39,14 +42,21 @@ class SettingsViewModel @Inject constructor(
     private val settingsRepo: UserSettingsRepository,
     private val syncRepo: SyncRepository,
     private val audioController: AlertAudioController,
-    private val baseUrlHolder: DynamicBaseUrlHolder
+    private val baseUrlHolder: DynamicBaseUrlHolder,
+    private val appUpdateManager: AppUpdateManager
 ) : ViewModel() {
 
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
 
+    val updateState: StateFlow<AppUpdateState> = appUpdateManager.state
+
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+
+    fun checkAppUpdateManually() {
+        appUpdateManager.checkForUpdate(manual = true)
+    }
 
     fun setLanguage(lang: AppLanguage) {
         viewModelScope.launch {
@@ -82,8 +92,9 @@ class SettingsViewModel @Inject constructor(
 
     fun updateUrlAndSync(url: String) {
         viewModelScope.launch {
-            settingsRepo.setApiBaseUrl(url)
-            baseUrlHolder.baseUrl = url.trim().let { if (it.endsWith("/")) it else "$it/" }
+            val normalized = UserSettingsRepository.normalizeApiBaseUrl(url)
+            settingsRepo.setApiBaseUrl(normalized)
+            baseUrlHolder.baseUrl = normalized
             val outcome = syncRepo.syncStaticBundle(forceFull = true)
             _syncMessage.value = outcome.message
         }
@@ -100,6 +111,7 @@ fun SettingsScreen(
 ) {
     val s by viewModel.settings.collectAsStateWithLifecycle()
     val syncMsg by viewModel.syncMessage.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val S = LocalStrings.current
     val context = LocalContext.current
 
@@ -276,6 +288,55 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+
+        // 5. 应用内自动升级 (Cloudflare R2 + SHA-256 完整性校验)
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = S.updateSectionTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Button(
+                    onClick = { viewModel.checkAppUpdateManually() },
+                    enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (updateState is AppUpdateState.Checking) S.updateCheckingMsg
+                        else S.checkUpdateBtn
+                    )
+                }
+
+                when (val st = updateState) {
+                    is AppUpdateState.UpToDate -> {
+                        Text(
+                            text = "✓ ${S.updateUpToDateMsg(st.versionName, st.versionCode)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF2E7D32),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    else -> Unit
                 }
             }
         }

@@ -20,6 +20,13 @@ Built for Australian (NSW-first) Plug-in Hybrid (PHEV) drivers: **Unified Petrol
    - **100% 离线兜底 + 内置模拟回放**：Room 空间网格（`0.02°` GeoGrid）离线缓存全部 P0 点位，无网隧道照常报警；内置 NSW M1 Berowra 超速回放器，足不出户即可测试全链路语音抢占。
 3. **全链路中英双语实时切换 (`中文` ⇄ `English`)**
    - 顶栏或设置页一键切换，界面文案、算法淘汰解释与后台 TTS 语音（普通话 / 澳洲英语 `en-AU`）即时同步生效。
+4. **应用内自动升级 (`AppUpdateManager` + Cloudflare R2 澳洲边缘分发)**
+   - 正式签名 `arm64-v8a` 瘦身包托管于 Cloudflare R2 (Oceania)，内置行车防打断保护（车速 `> 5 km/h` 禁止自动弹窗）、`SHA-256` 流式完整性强校验与 Android `PackageInstaller` 无缝覆盖升级。
+   - 手机首次安装永久直链：`https://au-phev-copilot-worker.pcdogr.workers.dev/v1/app/latest.apk`
+   - 本地一键编译并发布新版本：
+     ```powershell
+     .\scripts\release-android.ps1 -VersionCode 2 -VersionName "0.2.0" -ChangelogZh "新功能说明" -ChangelogEn "Release notes"
+     ```
 
 ---
 

@@ -127,6 +127,32 @@ Base URL: `https://<your-worker>.workers.dev` (本地开发 `http://127.0.0.1:87
 ### 1.3 `GET /v1/hazards/corridor?minLat=&maxLat=&minLng=&maxLng=`
 行驶中低频拉取前方区域的实时突发事件（P1 级别）。
 
+### 1.4 `GET /v1/app/update?versionCode={currentCode}&channel=stable`
+用于安卓客户端启动或设置页检查 Cloudflare R2 托管的新版本 APK（含强制升级判定、SHA-256 摘要与双语更新日志）。
+
+**Response `200 OK`:**
+```json
+{
+  "hasUpdate": true,
+  "forceUpdate": false,
+  "latestVersionCode": 2,
+  "latestVersionName": "0.2.0",
+  "minSupportedVersionCode": 1,
+  "apkUrl": "https://au-phev-copilot-worker.pcdogr.workers.dev/v1/app/download/au-phev-copilot-v0.2.0-b2-arm64.apk",
+  "sha256": "64_char_hex_sha256",
+  "fileSizeBytes": 28451200,
+  "abi": "arm64-v8a",
+  "changelogZh": "1. 体验优化",
+  "changelogEn": "1. UX improvements",
+  "publishedAt": 1798600000000
+}
+```
+
+### 1.5 `GET /v1/app/latest.apk` 与 `GET /v1/app/download/:fileName`
+- `/v1/app/latest.apk`：手机浏览器首次安装的永久固定下载短链（302 跳转至最新激活版 APK）。
+- `/v1/app/download/:fileName`：由 Cloudflare R2（Oceania 节点）边缘流式直出签名 APK，支持 `Range` 断点续传与 `X-Content-Sha256` 校验头。
+- 发版上传与登记由 `backend-worker/scripts/publish-apk-release.mjs` 使用本地 ECDSA P-256 私钥签名鉴权后调用 `PUT /v1/app/releases/upload/:fileName` 与 `POST /v1/app/releases/publish`。
+
 ---
 
 ## 2. 澳洲外部开放数据源接入说明（需在部署前申请免费 Key）

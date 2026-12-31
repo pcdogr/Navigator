@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -7,6 +9,16 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+val keystorePropsFile = rootProject.file("keystore/keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+val resolvedVersionCode = (project.findProperty("appVersionCode")?.toString()?.toIntOrNull()) ?: 4
+val resolvedVersionName = (project.findProperty("appVersionName")?.toString()?.takeIf { it.isNotBlank() }) ?: "0.4.0"
+
 android {
     namespace = "au.phev.copilot"
     compileSdk = 35
@@ -15,11 +27,52 @@ android {
         applicationId = "au.phev.copilot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-mvp"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8787/\"")
+        buildConfigField("String", "API_BASE_URL", "\"https://au-phev-copilot-worker.pcdogr.workers.dev/\"")
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+                ?: keystoreProps.getProperty("storeFile")
+            if (!ksPath.isNullOrBlank()) {
+                val f = file(ksPath)
+                if (f.exists()) {
+                    storeFile = f
+                    storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                        ?: keystoreProps.getProperty("storePassword")
+                    keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                        ?: keystoreProps.getProperty("keyAlias")
+                    keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                        ?: keystoreProps.getProperty("keyPassword")
+                }
+            }
+        }
+    }
+
+    buildTypes {
+        val releaseSigning = signingConfigs.getByName("release")
+        val hasReleaseKey = releaseSigning.storeFile?.exists() == true
+
+        debug {
+            if (hasReleaseKey) {
+                signingConfig = releaseSigning
+            }
+        }
+        release {
+            if (hasReleaseKey) {
+                signingConfig = releaseSigning
+            }
+            isMinifyEnabled = false
+            isShrinkResources = false
+            ndk {
+                // 99.9% modern Android 8+ physical phones in AU are arm64-v8a; cuts APK size from ~59MB to ~28MB
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
     }
 
     buildFeatures {

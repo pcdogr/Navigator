@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeEvPriceCeilingAudPerKwh,
   computeMedian,
+  computeSegmentedRouteBoundingBoxes,
   decodePolyline,
   encodePolyline,
   extractLocalAnchors,
@@ -12,6 +13,12 @@ import {
 import { MockRoutingProvider } from "../src/services/routingProvider";
 import { classifyAustralianEvOperator } from "../src/jobs/syncStaticData";
 import { parseAustralianDateTime } from "../src/jobs/syncFuelCheck";
+import { computeSha256Hex, verifyReleaseSignature } from "../src/routes/appUpdate";
+import { searchBuiltInAuPlaces } from "../src/routes/places";
+import { resolveRequestedFuelGrades } from "../src/routes/plan";
+import { mapSafpisFuelId, normalizeSafpisTenthsOfCent } from "../src/jobs/syncSaFuel";
+import { classifyTrafficSaFeature } from "../src/jobs/syncSaTrafficHazards";
+import crypto from "node:crypto";
 
 describe("Geo & PHEV Energy Utilities", () => {
   it("encodes and decodes Google polylines losslessly within 1e-5 deg", () => {
@@ -113,5 +120,106 @@ describe("Geo & PHEV Energy Utilities", () => {
     const d2 = new Date(dec05);
     assert.equal(d2.getUTCMonth(), 11); // Must be December (11), NOT May (4)!
     assert.equal(d2.getUTCDate(), 5);
+  });
+
+  it("verifies IEEE P1363 ECDSA P-256 release signatures and SHA-256 digests", async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const spkiB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const sampleBytes = new TextEncoder().encode("fake-apk-binary-payload");
+    const sha256 = await computeSha256Hex(sampleBytes.buffer as ArrayBuffer);
+    assert.equal(sha256.length, 64);
+
+    const canonical = `UPLOAD|1798500000000|au-phev-copilot-v0.1.0.apk|${sha256}|${sampleBytes.byteLength}`;
+    const sigB64 = crypto
+      .sign("sha256", Buffer.from(canonical, "utf8"), {
+        key: privateKey,
+        dsaEncoding: "ieee-p1363",
+      })
+      .toString("base64");
+
+    assert.equal(await verifyReleaseSignature(spkiB64, canonical, sigB64), true);
+    assert.equal(await verifyReleaseSignature(spkiB64, canonical + "-tampered", sigB64), false);
+  });
+
+  it("resolves bilingual Australian destination queries such as 黄金海岸 and Gold Coast", () => {
+    const zhHits = searchBuiltInAuPlaces("黄金海岸", true);
+    assert.ok(zhHits.length >= 1);
+    assert.equal(zhHits[0].id, "au_qld_gold_coast");
+    assert.ok(Math.abs(zhHits[0].lat - -28.0167) < 0.05);
+
+    const enHits = searchBuiltInAuPlaces("Surfers Paradise", false);
+    assert.ok(enHits.length >= 1);
+    assert.equal(enHits[0].id, "au_qld_surfers_paradise");
+  });
+
+  it("maps petrol grades strictly and expands diesel DL to include PDL stations", () => {
+    const p98 = resolveRequestedFuelGrades("p98");
+    assert.equal(p98.canonicalGrade, "P98");
+    assert.deepEqual(p98.dbGrades, ["P98"]);
+
+    const diesel = resolveRequestedFuelGrades("DL");
+    assert.equal(diesel.canonicalGrade, "DL");
+    assert.deepEqual(diesel.dbGrades, ["DL", "PDL"]);
+  });
+
+  it("splits an 840 km Sydney -> Gold Coast route into tight corridor segment bboxes and honors refuel windows", () => {
+    const longRoute = [
+      { lat: -33.8688, lng: 151.2093 }, // Sydney
+      { lat: -32.9283, lng: 151.7817 }, // Newcastle
+      { lat: -31.4333, lng: 152.9 },    // Port Macquarie
+      { lat: -30.2963, lng: 153.1157 }, // Coffs Harbour
+      { lat: -28.8628, lng: 153.5622 }, // Ballina
+      { lat: -28.0167, lng: 153.4 },    // Gold Coast
+    ];
+    const fullSegments = computeSegmentedRouteBoundingBoxes(longRoute, 6.0, 140.0);
+    assert.ok(fullSegments.length >= 5 && fullSegments.length <= 8);
+    // Mid-corridor bbox should not span down to Sydney (-33.8)
+    const northernBox = fullSegments[fullSegments.length - 1];
+    assert.ok(northernBox.minLat > -30.5);
+
+    const midWindow = computeSegmentedRouteBoundingBoxes(longRoute, 6.0, 140.0, 220, 480);
+    assert.ok(midWindow.length >= 2 && midWindow.length <= 3);
+    assert.ok(midWindow[0].minLat > -33.2);
+    assert.ok(midWindow[midWindow.length - 1].maxLat < -28.5);
+  });
+
+  it("normalizes South Australia SAFPIS 1/10-cent fuel prices and filters 9999 out-of-stock sentinels", () => {
+    assert.equal(normalizeSafpisTenthsOfCent(1859), 185.9);
+    assert.equal(normalizeSafpisTenthsOfCent(1697), 169.7);
+    assert.equal(normalizeSafpisTenthsOfCent(9999), null);
+    assert.equal(normalizeSafpisTenthsOfCent(0), null);
+
+    assert.equal(mapSafpisFuelId(2), "U91");
+    assert.equal(mapSafpisFuelId(8), "P98");
+    assert.equal(mapSafpisFuelId(3), "DL");
+    assert.equal(mapSafpisFuelId(14), "PDL");
+  });
+
+  it("supports South Australia RAA Charge EV operators, Adelaide places, and Traffic SA GeoJSON events", () => {
+    const raaDc = classifyAustralianEvOperator("RAA Charge", "$0.59/kWh", true);
+    assert.equal(raaDc.operatorKey, "raa_dc");
+    assert.equal(raaDc.overridePriceAud, 0.59);
+
+    const raaAc = classifyAustralianEvOperator("RAA Destination", "", false);
+    assert.equal(raaAc.operatorKey, "raa_ac");
+
+    const saPlaces = searchBuiltInAuPlaces("阿德莱德", true);
+    assert.ok(saPlaces.some((p) => p.id === "au_sa_adelaide_cbd"));
+
+    const barossa = searchBuiltInAuPlaces("Barossa", false);
+    assert.ok(barossa.some((p) => p.id === "au_sa_barossa_valley"));
+
+    const hz = classifyTrafficSaFeature(
+      {
+        REC_TYPE: "Crash",
+        DESCRIPTION: "Right lane blocked eastbound",
+        ROAD_NAME: "South Eastern Freeway",
+        SUBURB: "Crafers",
+      },
+      "ROADWORK"
+    );
+    assert.equal(hz.type, "ACCIDENT");
+    assert.equal(hz.severity, "HIGH");
+    assert.ok(hz.headline.includes("[SA]"));
   });
 });

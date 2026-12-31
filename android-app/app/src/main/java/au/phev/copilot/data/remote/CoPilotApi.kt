@@ -19,13 +19,43 @@ data class RoutePlanRequestDto(
     val evKwhPer100km: Double,
     val chargingEfficiency: Double,
     val corridorKm: Double = 6.0,
-    val maxCandidatesPerType: Int = 8
+    val maxCandidatesPerType: Int = 10,
+    val minProgressKm: Double? = null,
+    val maxProgressKm: Double? = null
+)
+
+@Serializable
+data class PlaceSuggestionDto(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val lat: Double,
+    val lng: Double
+)
+
+@Serializable
+data class PlaceSearchResponseDto(
+    val provider: String = "BUILT_IN_AU",
+    val results: List<PlaceSuggestionDto> = emptyList()
+)
+
+@Serializable
+data class CorridorFuelStatsDto(
+    val fuelGrade: String = "U91",
+    val stationCount: Int = 0,
+    val minPriceCents: Double = 0.0,
+    val minStationName: String = "",
+    val minStationProgressKm: Double = 0.0,
+    val medianPriceCents: Double = 0.0,
+    val maxPriceCents: Double = 0.0,
+    val onRouteBaselinePriceCents: Double = 0.0
 )
 
 @Serializable
 data class AlertPointDto(
     val id: String,
     val type: String,
+    val state: String = "NSW",
     val lat: Double,
     val lng: Double,
     val speedLimitKmh: Int? = null,
@@ -91,6 +121,8 @@ data class EnergyCandidateDto(
     val mode: String,
     val name: String,
     val brand: String,
+    val address: String? = null,
+    val fuelGrade: String? = null,
     val lat: Double,
     val lng: Double,
     val unitPriceAud: Double,
@@ -119,6 +151,9 @@ data class TrafficHazardDto(
 @Serializable
 data class RoutePlanResponseDto(
     val route: RouteSummaryDto,
+    val selectedFuelGrade: String = "U91",
+    val unconfiguredFuelStates: List<String> = emptyList(),
+    val corridorFuelStats: CorridorFuelStatsDto? = null,
     val refFuelPriceAud: Double,
     val evPriceCeilingAudPerKwh: Double,
     val candidates: List<EnergyCandidateDto> = emptyList(),
@@ -130,12 +165,36 @@ data class CorridorHazardsResponseDto(
     val hazards: List<TrafficHazardDto> = emptyList()
 )
 
+@Serializable
+data class AppUpdateInfoDto(
+    val hasUpdate: Boolean = false,
+    val forceUpdate: Boolean = false,
+    val latestVersionCode: Int = 1,
+    val latestVersionName: String = "0.1.0",
+    val minSupportedVersionCode: Int = 1,
+    val apkUrl: String? = null,
+    val sha256: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val abi: String = "arm64-v8a",
+    val changelogZh: String = "",
+    val changelogEn: String = "",
+    val publishedAt: Long = 0L
+)
+
 interface CoPilotApi {
     @GET("v1/sync/static")
     suspend fun syncStatic(@Query("version") version: String? = null): SyncStaticResponseDto
 
     @POST("v1/route/plan")
     suspend fun planRoute(@Body request: RoutePlanRequestDto): RoutePlanResponseDto
+
+    @GET("v1/places/search")
+    suspend fun searchPlaces(
+        @Query("q") query: String,
+        @Query("lang") lang: String = "zh",
+        @Query("lat") lat: Double? = null,
+        @Query("lng") lng: Double? = null
+    ): PlaceSearchResponseDto
 
     @GET("v1/hazards/corridor")
     suspend fun getCorridorHazards(
@@ -144,4 +203,10 @@ interface CoPilotApi {
         @Query("minLng") minLng: Double,
         @Query("maxLng") maxLng: Double
     ): CorridorHazardsResponseDto
+
+    @GET("v1/app/update")
+    suspend fun checkAppUpdate(
+        @Query("versionCode") versionCode: Int,
+        @Query("channel") channel: String = "stable"
+    ): AppUpdateInfoDto
 }

@@ -5,6 +5,45 @@ import au.phev.copilot.core.i18n.AppLanguage
 enum class Powertrain { PHEV, ICE, BEV }
 enum class EnergyMode { FUEL, CHARGE }
 
+enum class SupportedFuelGrade(val code: String) {
+    E10("E10"),
+    U91("U91"),
+    P95("P95"),
+    P98("P98"),
+    DL("DL");
+
+    fun displayLabel(lang: AppLanguage): String = when (this) {
+        E10 -> "E10"
+        U91 -> "U91"
+        P95 -> "P95"
+        P98 -> "P98"
+        DL -> if (lang.isZh) "柴油 DL" else "Diesel"
+    }
+
+    companion object {
+        fun fromCode(raw: String?): SupportedFuelGrade {
+            return when (raw?.trim()?.uppercase()) {
+                "E10" -> E10
+                "P95" -> P95
+                "P98" -> P98
+                "DL", "PDL", "DIESEL" -> DL
+                else -> U91
+            }
+        }
+    }
+}
+
+data class CorridorFuelStats(
+    val fuelGrade: String,
+    val stationCount: Int,
+    val minPriceCents: Double,
+    val minStationName: String,
+    val minStationProgressKm: Double,
+    val medianPriceCents: Double,
+    val maxPriceCents: Double,
+    val onRouteBaselinePriceCents: Double
+)
+
 enum class RoutePreferencePreset(
     val timeValueAudHr: Double,
     val minNetSaveAud: Double,
@@ -79,13 +118,16 @@ data class EnergyStopCandidate(
     val brand: String,
     val lat: Double,
     val lng: Double,
-    val unitPriceAud: Double,                // AUD/L 或 AUD/kWh
+    val unitPriceAud: Double,                // 挂牌单价 AUD/L 或 AUD/kWh
     val deltaKm: Double,
     val deltaDetourMin: Double,
     val stationPowerKw: Double = 0.0,
     val isDc: Boolean = true,
     val frictionAud: Double = 0.0,           // 如澳洲右转跨车道惩罚
-    val routeProgressKm: Double = 0.0
+    val routeProgressKm: Double = 0.0,
+    val fuelGrade: String? = null,
+    val address: String? = null,
+    val priceUpdatedAtMs: Long = 0L
 )
 
 data class ScoredEnergyStop(
@@ -95,6 +137,12 @@ data class ScoredEnergyStop(
     val extraWaitMin: Double,
     val totalEffectiveCostAud: Double,
     val netSaveVsBaselineAud: Double,
+    val effectiveUnitPriceAud: Double = candidate.unitPriceAud,
+    val quantityAdded: Double = 0.0,
+    val energyPurchaseAud: Double = 0.0,
+    val detourHardCostAud: Double = 0.0,
+    val pumpSaveVsBaselineAud: Double = 0.0,
+    val isCheapestPumpInCorridor: Boolean = false,
     val recommended: Boolean,
     val rejectionReason: String? = null,
     val rejectionCode: StopRejectionCode? = null

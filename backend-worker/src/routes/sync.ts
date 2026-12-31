@@ -1,5 +1,11 @@
 import { Hono } from "hono";
 import { CalendarRulesDto, Env } from "../types";
+import {
+  readLiveOverlay,
+  SA_BUILTIN_ALERT_POINTS,
+  SA_BUILTIN_TARIFFS,
+} from "../services/saOverlayStore";
+import { CURATED_NSW_QLD_M1_ALERTS } from "../jobs/syncSafetyCameras";
 
 export const syncRoute = new Hono<{ Bindings: Env }>();
 
@@ -31,9 +37,9 @@ syncRoute.get("/static", async (c) => {
     return c.json({ version: serverVersion, upToDate: true });
   }
 
-  const [alertsRes, tariffsRes, calRow] = await Promise.all([
+  const [alertsRes, tariffsRes, calRow, overlay] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT id, alert_type AS type, lat, lng, speed_limit_kmh AS speedLimitKmh,
+      `SELECT id, alert_type AS type, state, lat, lng, speed_limit_kmh AS speedLimitKmh,
               heading_deg AS headingDeg, road_name AS roadName, updated_at AS sourceUpdatedAt
        FROM static_alert_points
        ORDER BY id ASC`
@@ -51,6 +57,7 @@ syncRoute.get("/static", async (c) => {
       .bind("NSW_DEFAULT")
       .first<{ payloadJson: string }>()
       .catch(() => null),
+    readLiveOverlay(c.env),
   ]);
 
   let calendarRules: CalendarRulesDto = DEFAULT_NSW_CALENDAR;
@@ -62,16 +69,34 @@ syncRoute.get("/static", async (c) => {
     }
   }
 
-  const evOperatorTariffs = (tariffsRes.results ?? []).map((row: Record<string, unknown>) => ({
-    ...row,
-    confidence: "ESTIMATED",
-  }));
+  const alertMap = new Map<string, Record<string, unknown>>();
+  for (const pt of [...SA_BUILTIN_ALERT_POINTS, ...CURATED_NSW_QLD_M1_ALERTS]) {
+    alertMap.set(pt.id, { ...pt });
+  }
+  for (const pt of overlay.alertPoints) {
+    alertMap.set(pt.id, { ...pt });
+  }
+  for (const row of (alertsRes.results ?? []) as Array<Record<string, unknown>>) {
+    if (typeof row.id === "string") {
+      alertMap.set(row.id, row);
+    }
+  }
+
+  const tariffMap = new Map<string, Record<string, unknown>>();
+  for (const t of SA_BUILTIN_TARIFFS) {
+    tariffMap.set(t.operatorKey, { ...t, confidence: "ESTIMATED" });
+  }
+  for (const row of (tariffsRes.results ?? []) as Array<Record<string, unknown>>) {
+    if (typeof row.operatorKey === "string") {
+      tariffMap.set(row.operatorKey, { ...row, confidence: "ESTIMATED" });
+    }
+  }
 
   return c.json({
     version: serverVersion,
     upToDate: false,
-    alertPoints: alertsRes.results ?? [],
-    evOperatorTariffs,
+    alertPoints: Array.from(alertMap.values()),
+    evOperatorTariffs: Array.from(tariffMap.values()),
     calendarRules,
   });
 });

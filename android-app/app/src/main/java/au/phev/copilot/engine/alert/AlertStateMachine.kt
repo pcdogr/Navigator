@@ -14,7 +14,8 @@ data class RoadAlertPoint(
     val pos: GeoPoint,
     val speedLimitKmh: Int?,
     val headingDeg: Double?,
-    val roadName: String
+    val roadName: String,
+    val state: String = "NSW"
 )
 
 data class VehicleTelemetry(
@@ -54,6 +55,7 @@ private data class TrackedState(
 
 private data class P2pSession(
     val startId: String,
+    val state: String,
     val roadName: String,
     val speedLimitKmh: Int,
     val startedAtMs: Long,
@@ -63,7 +65,7 @@ private data class P2pSession(
 )
 
 /**
- * P0 罚款三段式重复预警 + 超速死磕循环 + 区间测速均速追踪状态机。
+ * P0 罚款三段式重复预警 + 超速死磕循环 + 区间测速均速追踪状态机（支持 NSW / SA 多州交规自动切换）。
  * 纯 Kotlin 实现，无 Android SDK 依赖，支持中英双语实时切换，可完整跑 JVM 单元测试。
  */
 class AlertStateMachine(
@@ -94,12 +96,12 @@ class AlertStateMachine(
     fun onLocationTick(
         telemetry: VehicleTelemetry,
         nearbyPoints: List<RoadAlertPoint>,
-        now: ZonedDateTime = ZonedDateTime.now(NswRuleCalendar.SYDNEY_ZONE)
+        now: ZonedDateTime = ZonedDateTime.now(NswRuleCalendar.SYDNEY_ZONE),
+        activeRoutePolyline: List<GeoPoint> = emptyList()
     ): List<AlertEvent> {
         val events = ArrayList<AlertEvent>()
         val lang = language
-        val isDoubleDemerit = calendar.isDoubleDemeritActive(now)
-        val tolerance = if (isDoubleDemerit) doubleDemeritToleranceKmh else normalToleranceKmh
+        val isCalendarDoubleDemerit = calendar.isDoubleDemeritActive(now)
 
         val farDistM = max(350.0, telemetry.speedKmh * 9.0)
         val midDistM = max(150.0, telemetry.speedKmh * 4.5)
@@ -107,11 +109,18 @@ class AlertStateMachine(
 
         var closestAhead: NearestAheadSummary? = null
 
-        // 更新正在进行的区间测速 (Point-to-Point) 里程与均速
-        updateActiveP2pSession(telemetry, tolerance, lang, events)
+        // 更新正在进行的区间测速 (Point-to-Point) 里程与均速（按该区间所属州判定双倍扣分容差）
+        updateActiveP2pSession(telemetry, isCalendarDoubleDemerit, lang, events)
 
         for (pt in nearbyPoints) {
-            if (pt.type == AlertPointType.SCHOOL_ZONE && !calendar.isSchoolZoneActive(now)) {
+            val isSaPoint = pt.state.equals("SA", ignoreCase = true)
+            val isPointDoubleDemerit =
+                isCalendarDoubleDemerit && stateUsesDoubleDemerits(pt.state)
+            val tolerance =
+                if (isPointDoubleDemerit) doubleDemeritToleranceKmh else normalToleranceKmh
+
+            // 新州等定时段 School Zone 仅在上下学窗口激活；南澳 (SA) 25 km/h 学校区全天候“有儿童在场即生效”需温和提醒
+            if (pt.type == AlertPointType.SCHOOL_ZONE && !isSaPoint && !calendar.isSchoolZoneActive(now)) {
                 continue
             }
 
@@ -124,32 +133,37 @@ class AlertStateMachine(
                 state.minDistSeenM = Double.MAX_VALUE
             }
 
-            // 防误报三重门校验 1：航向角夹角 <= 45°
-            if (!SpatialCorridorMatcher.isHeadingCompatible(telemetry.bearingDeg, pt.headingDeg)) {
-                continue
-            }
-            val proj = SpatialCorridorMatcher.projectRelativeToHeading(
-                telemetry.pos,
-                telemetry.bearingDeg,
-                pt.pos
+            val eval = SpatialCorridorMatcher.evaluateTargetAhead(
+                vehiclePos = telemetry.pos,
+                vehicleBearingDeg = telemetry.bearingDeg,
+                targetPos = pt.pos,
+                activeRoutePolyline = activeRoutePolyline,
+                maxLateralMeters = maxLateralOffsetM
             )
 
+            // 防误报三重门校验 1：航向角夹角 <= 45°（若走曲线走廊匹配，则按摄像头所在路段的切线方向比对，防止弯前误拒）
+            if (!SpatialCorridorMatcher.isHeadingCompatible(eval.referenceHeadingDeg, pt.headingDeg)) {
+                continue
+            }
+
             // 已驶过判定（并触发 P2P 区间起点/终点状态切换）
-            if (proj.forwardMeters < -15.0 && state.minDistSeenM < 80.0) {
+            if (eval.forwardMeters < -15.0 && state.minDistSeenM < 80.0) {
                 state.stage = AlertStage.PASSED
                 state.passedAtMs = telemetry.timestampMs
-                handlePointPassed(pt, telemetry, lang, events)
+                handlePointPassed(pt, telemetry, tolerance, lang, events)
                 continue
             }
 
-            // 防误报三重门校验 2 & 3：位于正前方 + 横向偏移 <= 35m
-            if (proj.forwardMeters <= 0.0 || proj.lateralMeters > maxLateralOffsetM) {
+            // 防误报三重门校验 2 & 3：位于正前方 + 横向偏移/路线垂直距离 <= 35m
+            if (eval.forwardMeters <= 0.0 || eval.effectiveLateralMeters > maxLateralOffsetM) {
                 continue
             }
 
-            val distM = proj.forwardMeters
-            val isOverspeed =
-                pt.speedLimitKmh != null && telemetry.speedKmh > (pt.speedLimitKmh + tolerance)
+            val distM = eval.forwardMeters
+            val isConditionalSaSchoolZone = isSaPoint && pt.type == AlertPointType.SCHOOL_ZONE
+            val isOverspeed = !isConditionalSaSchoolZone &&
+                pt.speedLimitKmh != null &&
+                telemetry.speedKmh > (pt.speedLimitKmh + tolerance)
 
             if (distM <= farDistM * 1.4) {
                 if (closestAhead == null || distM < closestAhead.distanceMeters) {
@@ -160,8 +174,8 @@ class AlertStateMachine(
             if (distM > farDistM) continue
             if (distM < state.minDistSeenM) state.minDistSeenM = distM
 
-            val label = labelFor(pt.type, lang)
-            val limitSuffix = formatLimitSuffix(pt.speedLimitKmh, lang)
+            val label = labelFor(pt.type, pt.state, lang)
+            val limitSuffix = formatLimitSuffix(pt.speedLimitKmh, isConditionalSaSchoolZone, lang)
 
             // 阶段跃迁（远 -> 中 -> 近三段必报）
             var stageTriggered = false
@@ -192,10 +206,10 @@ class AlertStateMachine(
                     stageTriggered = true
                     val rounded = round50(distM)
                     val msg = if (lang.isZh) {
-                        val prefix = if (isDoubleDemerit) "双倍扣分日注意！" else ""
+                        val prefix = if (isPointDoubleDemerit) "双倍扣分日注意！" else ""
                         "${prefix}前方 $rounded 米 $label$limitSuffix"
                     } else {
-                        val prefix = if (isDoubleDemerit) "Double demerits active! " else ""
+                        val prefix = if (isPointDoubleDemerit) "Double demerits active! " else ""
                         "${prefix}$label in $rounded meters$limitSuffix"
                     }
                     events.add(buildEvent(pt, distM, isOverspeed, msg))
@@ -225,6 +239,7 @@ class AlertStateMachine(
     private fun handlePointPassed(
         pt: RoadAlertPoint,
         telemetry: VehicleTelemetry,
+        tolerance: Double,
         lang: AppLanguage,
         events: MutableList<AlertEvent>
     ) {
@@ -233,10 +248,20 @@ class AlertStateMachine(
                 val limit = pt.speedLimitKmh ?: 110
                 activeP2p = P2pSession(
                     startId = pt.id,
+                    state = pt.state,
                     roadName = pt.roadName,
                     speedLimitKmh = limit,
                     startedAtMs = telemetry.timestampMs,
                     lastPos = telemetry.pos
+                )
+                latestP2pStatus = ActiveP2pStatus(
+                    startPointId = pt.id,
+                    roadName = pt.roadName,
+                    speedLimitKmh = limit,
+                    distanceTravelledKm = 0.0,
+                    elapsedSeconds = 0.0,
+                    averageSpeedKmh = telemetry.speedKmh,
+                    isOverspeed = telemetry.speedKmh > (limit + tolerance)
                 )
             }
             AlertPointType.P2P_END -> {
@@ -269,7 +294,7 @@ class AlertStateMachine(
 
     private fun updateActiveP2pSession(
         telemetry: VehicleTelemetry,
-        tolerance: Double,
+        isCalendarDoubleDemerit: Boolean,
         lang: AppLanguage,
         events: MutableList<AlertEvent>
     ) {
@@ -277,6 +302,13 @@ class AlertStateMachine(
             latestP2pStatus = null
             return
         }
+        val p2pTolerance =
+            if (isCalendarDoubleDemerit && stateUsesDoubleDemerits(session.state)) {
+                doubleDemeritToleranceKmh
+            } else {
+                normalToleranceKmh
+            }
+
         val stepMeters = SpatialCorridorMatcher.haversineMeters(session.lastPos, telemetry.pos)
         if (stepMeters in 0.1..500.0) {
             session.accumulatedMeters += stepMeters
@@ -289,7 +321,7 @@ class AlertStateMachine(
         } else {
             telemetry.speedKmh
         }
-        val isAvgOverspeed = avgKmh > (session.speedLimitKmh + tolerance)
+        val isAvgOverspeed = avgKmh > (session.speedLimitKmh + p2pTolerance)
 
         latestP2pStatus = ActiveP2pStatus(
             startPointId = session.startId,
@@ -352,13 +384,22 @@ class AlertStateMachine(
 
     private fun round50(m: Double): Int = max(50, ((m / 50.0).roundToInt() * 50))
 
-    private fun formatLimitSuffix(limit: Int?, lang: AppLanguage): String {
+    private fun formatLimitSuffix(
+        limit: Int?,
+        isConditionalSaSchoolZone: Boolean,
+        lang: AppLanguage
+    ): String {
+        if (isConditionalSaSchoolZone) {
+            val lim = limit ?: 25
+            return if (lang.isZh) "，有儿童在场限速 $lim" else ", $lim limit when children present"
+        }
         if (limit == null) return ""
         return if (lang.isZh) "，限速 $limit" else ", limit $limit"
     }
 
-    private fun labelFor(type: AlertPointType, lang: AppLanguage): String =
-        if (lang.isZh) {
+    private fun labelFor(type: AlertPointType, stateCode: String, lang: AppLanguage): String {
+        val isSa = stateCode.equals("SA", ignoreCase = true)
+        return if (lang.isZh) {
             when (type) {
                 AlertPointType.FIXED_SPEED -> "固定测速"
                 AlertPointType.RED_LIGHT_SPEED -> "闯红灯测速"
@@ -366,7 +407,7 @@ class AlertStateMachine(
                 AlertPointType.PHONE_SEATBELT -> "手机安全带抓拍"
                 AlertPointType.P2P_START -> "区间测速起点"
                 AlertPointType.P2P_END -> "区间测速终点"
-                AlertPointType.SCHOOL_ZONE -> "学校限速区"
+                AlertPointType.SCHOOL_ZONE -> if (isSa) "南澳学校区" else "学校限速区"
                 AlertPointType.HAZARD -> "前方道路异常"
             }
         } else {
@@ -377,8 +418,21 @@ class AlertStateMachine(
                 AlertPointType.PHONE_SEATBELT -> "Mobile phone and seatbelt camera"
                 AlertPointType.P2P_START -> "Average speed zone start"
                 AlertPointType.P2P_END -> "Average speed zone end"
-                AlertPointType.SCHOOL_ZONE -> "School zone"
+                AlertPointType.SCHOOL_ZONE -> if (isSa) "SA School zone" else "School zone"
                 AlertPointType.HAZARD -> "Road hazard"
             }
         }
+    }
+
+    companion object {
+        /**
+         * 澳洲仅 NSW、ACT 与 WA 实行节假日双倍扣分制度；南澳 (SA)、维州 (VIC)、昆州 (QLD) 全年无双倍扣分。
+         */
+        fun stateUsesDoubleDemerits(stateCode: String): Boolean {
+            return when (stateCode.trim().uppercase()) {
+                "NSW", "ACT", "WA" -> true
+                else -> false
+            }
+        }
+    }
 }

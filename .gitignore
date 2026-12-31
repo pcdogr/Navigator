@@ -2,6 +2,7 @@
 .env
 .env.*
 .dev.vars
+.release-signing-key.pem
 *.pem
 *.key
 
@@ -14,6 +15,7 @@ npm-debug.log*
 
 # Android / Gradle / Kotlin
 .gradle/
+.kotlin/
 **/build/
 local.properties
 captures/
@@ -25,6 +27,8 @@ captures/
 *.dex
 *.jks
 *.keystore
+keystore/
+keystore.properties
 
 # IDE & OS
 .idea/

@@ -2,17 +2,18 @@ package au.phev.copilot.ui.copilot
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +35,7 @@ import au.phev.copilot.data.preferences.UserSettingsRepository
 import au.phev.copilot.engine.service.CoPilotForegroundService
 import au.phev.copilot.engine.service.CoPilotRuntimeState
 import au.phev.copilot.engine.service.CoPilotStateBus
+import au.phev.copilot.engine.simulation.VirtualSimScenario
 import au.phev.copilot.ui.theme.LocalStrings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -79,6 +81,7 @@ fun CoPilotScreen(
     val calendar by viewModel.calendar.collectAsStateWithLifecycle()
     val S = LocalStrings.current
     val context = LocalContext.current
+    var selectedScenario by remember { mutableStateOf(VirtualSimScenario.NSW_TO_QLD_M1) }
 
     val now = remember { ZonedDateTime.now(NswRuleCalendar.SYDNEY_ZONE) }
     val isDd = if (rt.isRunning) rt.isDoubleDemeritDay else calendar.isDoubleDemeritActive(now)
@@ -104,14 +107,14 @@ fun CoPilotScreen(
                     tint = if (rt.isRunning) Color(0xFF2E7D32) else Color.Gray
                 )
                 Text(
-                    text = if (rt.isRunning) S.guardStatusRunning else S.guardStatusStopped,
+                    text = if (rt.isRunning) "${S.guardStatusRunning} [${rt.currentStateCode}]" else S.guardStatusStopped,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
             OutlinedButton(onClick = { viewModel.toggleVoiceMute() }) {
                 Icon(
-                    if (settings.voiceMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    if (settings.voiceMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -299,19 +302,44 @@ fun CoPilotScreen(
             }
         }
 
-        if (!rt.isSimulating) {
-            FilledTonalButton(
-                onClick = { CoPilotForegroundService.startSimulation(context) },
-                modifier = Modifier.fillMaxWidth()
+        // 多州实景虚拟路测仿真台（支持 NSW->QLD 弯道跨州 / 南澳阿德莱德 / 悉尼北岸）
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(S.startSimBtn)
-            }
-        } else {
-            OutlinedButton(
-                onClick = { CoPilotForegroundService.stopGuard(context) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(S.stopSimBtn)
+                Text(
+                    text = S.virtualSimSectionTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VirtualSimScenario.entries.forEach { scen ->
+                        FilterChip(
+                            selected = selectedScenario == scen,
+                            onClick = { selectedScenario = scen },
+                            label = { Text(scen.label(settings.language)) }
+                        )
+                    }
+                }
+                if (!rt.isSimulating) {
+                    FilledTonalButton(
+                        onClick = { CoPilotForegroundService.startSimulation(context, selectedScenario) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(S.startSimBtn)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { CoPilotForegroundService.stopGuard(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(S.stopSimBtn)
+                    }
+                }
             }
         }
     }

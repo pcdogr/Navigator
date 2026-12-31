@@ -235,10 +235,17 @@ function interpolateAtKm(
   return pts[lastIdx];
 }
 
+export interface GeoBoundingBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
 export function computeRouteBoundingBox(
   routePoints: LatLng[],
   padKm: number
-): { minLat: number; maxLat: number; minLng: number; maxLng: number } {
+): GeoBoundingBox {
   let minLat = Infinity;
   let maxLat = -Infinity;
   let minLng = Infinity;
@@ -261,6 +268,77 @@ export function computeRouteBoundingBox(
     minLng: minLng - lngPad,
     maxLng: maxLng + lngPad,
   };
+}
+
+/**
+ * 将长途路线（如悉尼 -> 黄金海岸 ~840 km）按指定里程窗口与每段 ~140 km 切分为紧凑的走廊子包围盒，
+ * 避免单一巨型矩形导致 D1 LIMIT 被起点大城市市区油站占满而遗漏高速中后段城镇站点。
+ */
+export function computeSegmentedRouteBoundingBoxes(
+  routePoints: LatLng[],
+  padKm: number,
+  segmentSpanKm = 140.0,
+  minProgressKm?: number | null,
+  maxProgressKm?: number | null,
+  maxSegments = 8
+): GeoBoundingBox[] {
+  if (routePoints.length === 0) return [];
+  if (routePoints.length === 1) {
+    return [computeRouteBoundingBox(routePoints, padKm)];
+  }
+
+  const cumKm: number[] = [0];
+  for (let i = 1; i < routePoints.length; i++) {
+    cumKm.push(cumKm[i - 1] + haversineKm(routePoints[i - 1], routePoints[i]));
+  }
+  const totalKm = cumKm[cumKm.length - 1];
+  if (totalKm <= 1.0) {
+    return [computeRouteBoundingBox(routePoints, padKm)];
+  }
+
+  let startKm =
+    typeof minProgressKm === "number" && Number.isFinite(minProgressKm)
+      ? Math.max(0, minProgressKm)
+      : 0;
+  let endKm =
+    typeof maxProgressKm === "number" &&
+    Number.isFinite(maxProgressKm) &&
+    maxProgressKm > 0
+      ? Math.min(totalKm, maxProgressKm)
+      : totalKm;
+
+  // 若用户选择的补能区间超出了本趟短途总里程，自动回退为全段路线以防空结果
+  if (startKm >= totalKm - 2.0 || endKm <= startKm + 1.0) {
+    startKm = 0;
+    endKm = totalKm;
+  }
+
+  const activeSpanKm = Math.max(1.0, endKm - startKm);
+  const numSegments = Math.max(
+    1,
+    Math.min(maxSegments, Math.ceil(activeSpanKm / Math.max(30.0, segmentSpanKm)))
+  );
+  const stepKm = activeSpanKm / numSegments;
+
+  const boxes: GeoBoundingBox[] = [];
+  for (let s = 0; s < numSegments; s++) {
+    const segStart = startKm + s * stepKm;
+    const segEnd = s === numSegments - 1 ? endKm : startKm + (s + 1) * stepKm;
+
+    const segPoints: LatLng[] = [
+      interpolateAtKm(routePoints, cumKm, segStart),
+      interpolateAtKm(routePoints, cumKm, (segStart + segEnd) / 2.0),
+      interpolateAtKm(routePoints, cumKm, segEnd),
+    ];
+    for (let i = 0; i < routePoints.length; i++) {
+      if (cumKm[i] > segStart && cumKm[i] < segEnd) {
+        segPoints.push(routePoints[i]);
+      }
+    }
+    boxes.push(computeRouteBoundingBox(segPoints, padKm));
+  }
+
+  return boxes;
 }
 
 export function computeMedian(values: number[]): number {

@@ -60,5 +60,15 @@
 ---
 
 ## 待人工配置与真机编译验收项
-- [ ] 在 `backend-worker/.dev.vars`（本地）或 Cloudflare Wrangler Secrets（线上）填入真实外部 API Key（详见 `docs/EXTERNAL_API_KEYS_GUIDE.md`）。
-- [ ] 在安装了 Android Studio（JDK 17 + Android SDK 35）的开发机执行 `./gradlew :app:testDebugUnitTest` 与 `./gradlew :app:assembleDebug` 并安装真机实车蓝牙联调。
+- [x] 在 `backend-worker/.dev.vars`（本地）填入真实外部 API Key 并通过 Google Routes v2 + NSW FuelCheck + TfNSW 实测联调；线上 Oceania D1 `phev_copilot_db`、Oceania R2 `au-phev-copilot-releases` 与公网 Worker（`https://au-phev-copilot-worker.pcdogr.workers.dev`）已部署上线（待本机终端首次 `npx wrangler login` 后执行 `npm run secrets:push` 同步加密密钥以激活线上定时拉取）。
+- [x] 在本机配置 JDK 17 + Android SDK 35 + Gradle 8.10.2 Wrapper + 专属 4096-bit 正式签名密钥 `release.jks`，跑通 `./gradlew :app:testDebugUnitTest`（10/10 全绿）与 `:app:assembleRelease`（23.53 MB `arm64-v8a`），并完成 Cloudflare R2 应用内自动升级体系与首发包 `v0.1.0` 上线。
+- [x] 手机浏览器访问 `https://au-phev-copilot-worker.pcdogr.workers.dev/v1/app/latest.apk` 直接下载安装正式签名包，完成实车跨州（NSW -> QLD）联调并通过 R2 自动升级持续迭代。
+
+---
+
+## Phase 1.1–1.4 实车跨州反馈迭代 (`v0.2.0` -> `v0.4.0`)
+- [x] **中英地址搜索与当前 GPS 起点 (`v0.2.0`)**：新增 `/v1/places/search`（Google Places + OSM Nominatim + 澳洲高频词典三级解析）与一键当前 GPS 起点。
+- [x] **指定油品沿线最划算透明账单 (`v0.2.0`)**：首页直选 `E10 / U91 / P95 / P98 / 柴油 (DL+PDL)` 与超市券抵扣，展示沿线行情雷达、单站柜台实付总价与扣绕路后真净省，并支持记忆所选油品。
+- [x] **南澳 (SA) 全量实时数据与交规适配 (`v0.3.0` -> `v0.4.0`)**：接入南澳官方 SAFPIS 实时油价 (`728` 站 / `2,600+` 实时油价，含 `ULSD` 柴油映射)、Traffic SA 官方实时事故封路、南澳 `160+` 充电桩与 RAA Charge 费率，以及南澳无双倍扣分日 + `25 km/h` 学校区规则。
+- [x] **全澳 2,000+ 真实测速点扩充与高速弯道防漏报 (`v0.4.0`)**：同步全澳（NSW / QLD / SA / VIC / ACT / WA / TAS）2,000+ 真实执法摄像头与新昆 M1 手机安全带门架；新增激活路线折线走廊投影（解决 900m 高速弯道远距漏报）与 GPS 缺失航向角矢量恢复。
+- [x] **油价全量保鲜与跨州虚拟路测仿真环境 (`v0.4.0`)**：修复 NSW FuelCheck 全量快照差异入库并清洗 >14 天歇业僵尸低价；新增前后端跨州虚拟路测自动化套件（`VirtualRoadTripSimulationTest`、`npm run sim:live`）与手机端三场景虚拟路测仿真台。

@@ -25,6 +25,7 @@ import au.phev.copilot.data.local.dao.VehicleDao
 import au.phev.copilot.data.local.entity.VehicleProfileEntity
 import au.phev.copilot.data.repository.SyncRepository
 import au.phev.copilot.domain.model.Powertrain
+import au.phev.copilot.domain.model.SupportedFuelGrade
 import au.phev.copilot.ui.theme.LocalAppLanguage
 import au.phev.copilot.ui.theme.LocalStrings
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -304,22 +305,29 @@ private fun EditVehicleDialog(
                     label = { Text(if (lang.isZh) "车型名称" else "Vehicle Name") },
                     singleLine = true
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = fuelGrade,
-                        onValueChange = { fuelGrade = it.uppercase() },
-                        label = { Text(if (lang.isZh) "燃油标号 (U91/P95/P98/E10)" else "Fuel Grade") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = tankText,
-                        onValueChange = { tankText = it },
-                        label = { Text(if (lang.isZh) "油箱 (L)" else "Tank (L)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                Text(
+                    text = if (lang.isZh) "默认燃油标号" else "Default Fuel Grade",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SupportedFuelGrade.entries.forEach { g ->
+                        FilterChip(
+                            selected = SupportedFuelGrade.fromCode(fuelGrade) == g,
+                            onClick = { fuelGrade = g.code },
+                            label = { Text(g.displayLabel(lang)) }
+                        )
+                    }
                 }
+                OutlinedTextField(
+                    value = tankText,
+                    onValueChange = { tankText = it },
+                    label = { Text(if (lang.isZh) "油箱容量 (L)" else "Tank Capacity (L)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = hevText,
                     onValueChange = { hevText = it },

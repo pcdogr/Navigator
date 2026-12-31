@@ -1,0 +1,79 @@
+name: Build & Publish Android Release to Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Integer Android versionCode (must strictly increase, e.g. 2, 3, 4)"
+        required: true
+        type: string
+      version_name:
+        description: "Semantic versionName (e.g. 0.2.0)"
+        required: true
+        type: string
+      changelog_zh:
+        description: "Chinese changelog shown in-app"
+        required: false
+        default: "体验优化与问题修复"
+        type: string
+      changelog_en:
+        description: "English changelog shown in-app"
+        required: false
+        default: "Improvements and bug fixes"
+        type: string
+      force_update:
+        description: "Require mandatory update"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  release-r2:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Restore Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p android-app/keystore
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android-app/keystore/au-phev-copilot-release.jks
+
+      - name: Run Unit Tests & Build Signed Release APK
+        working-directory: android-app
+        env:
+          ANDROID_KEYSTORE_PATH: ../keystore/au-phev-copilot-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease \
+            -PappVersionCode="${{ inputs.version_code }}" \
+            -PappVersionName="${{ inputs.version_name }}"
+
+      - name: Upload Signed APK to Cloudflare R2 & Register in D1
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_PEM }}
+          WORKER_BASE_URL: https://au-phev-copilot-worker.pcdogr.workers.dev
+        run: |
+          node backend-worker/scripts/publish-apk-release.mjs \
+            --apk android-app/app/build/outputs/apk/release/app-release.apk \
+            --version-code "${{ inputs.version_code }}" \
+            --version-name "${{ inputs.version_name }}" \
+            --changelog-zh "${{ inputs.changelog_zh }}" \
+            --changelog-en "${{ inputs.changelog_en }}" \
+            --force-update "${{ inputs.force_update }}"

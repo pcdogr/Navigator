@@ -20,8 +20,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import au.phev.copilot.core.updater.AppUpdateManager
 import au.phev.copilot.data.preferences.UserSettings
 import au.phev.copilot.data.preferences.UserSettingsRepository
+import au.phev.copilot.ui.components.UpdatePromptHost
 import au.phev.copilot.ui.copilot.CoPilotScreen
 import au.phev.copilot.ui.planner.PlannerScreen
 import au.phev.copilot.ui.profile.ProfileScreen
@@ -42,16 +44,21 @@ private enum class MainTab(val icon: ImageVector) {
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var settingsRepository: UserSettingsRepository
+    @Inject lateinit var appUpdateManager: AppUpdateManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appUpdateManager.onAppLaunchCheck()
         setContent {
             val settings by settingsRepository.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = UserSettings())
+            val updateState by appUpdateManager.state
+                .collectAsStateWithLifecycle()
 
             CoPilotTheme(language = settings.language) {
                 RequestRuntimePermissionsOnce()
                 MainScaffold()
+                UpdatePromptHost(state = updateState, updater = appUpdateManager)
             }
         }
     }

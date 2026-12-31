@@ -1,5 +1,6 @@
 import { Env } from "../types";
 import { executeInChunks } from "./syncFuelCheck";
+import { updateLiveOverlay } from "../services/saOverlayStore";
 
 interface GeoJsonFeature {
   id?: string | number;
@@ -41,7 +42,8 @@ const HAZARD_ENDPOINTS: Array<{ path: string; defaultType: string }> = [
  * 过滤 `ended === true` 已解除事件，采用多值参数化批量写入 `traffic_hazards` 并清理过期记录。
  */
 export async function syncTrafficHazardsJob(env: Env): Promise<void> {
-  if (!env.TFNSW_API_KEY) {
+  const tfnswKey = (env.TFNSW_API_KEY || "").trim();
+  if (!tfnswKey) {
     console.warn("[syncTrafficHazards] Missing TFNSW_API_KEY, skipping sync.");
     return;
   }
@@ -68,7 +70,7 @@ export async function syncTrafficHazardsJob(env: Env): Promise<void> {
         `https://api.transport.nsw.gov.au/v1/live/hazards/${feed.path}`,
         {
           headers: {
-            Authorization: `apikey ${env.TFNSW_API_KEY}`,
+            Authorization: `apikey ${tfnswKey}`,
             Accept: "application/json",
           },
         }
@@ -132,60 +134,86 @@ export async function syncTrafficHazardsJob(env: Env): Promise<void> {
   }
 
   const rows = Array.from(hazardMap.values());
-  const statements: D1PreparedStatement[] = [];
-  const ROWS_PER_STMT = 10; // 10 * 9 = 90 bindings <= 100
-  for (let i = 0; i < rows.length; i += ROWS_PER_STMT) {
-    const group = rows.slice(i, i + ROWS_PER_STMT);
-    const placeholders = group
-      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .join(", ");
-    const binds: Array<string | number | null> = [];
-    for (const r of group) {
-      binds.push(
-        r.id,
-        r.type,
-        r.severity,
-        r.lat,
-        r.lng,
-        r.headline,
-        r.advice,
-        r.expiresAt,
-        r.updatedAt
+  await updateLiveOverlay(env, { nswHazards: rows }).catch((err) =>
+    console.warn("[syncTrafficHazards] R2 overlay write warning:", err)
+  );
+
+  // 差异化写入 D1：仅对新增、内容变更或已解除消失的事件执行写入，节省 99% D1 免费行写入配额
+  try {
+    const existingRes = await env.DB.prepare(
+      `SELECT id, headline, severity, advice FROM traffic_hazards WHERE id LIKE 'tfnsw_%'`
+    ).all<{ id: string; headline: string; severity: string; advice: string | null }>();
+    const existingMap = new Map((existingRes.results ?? []).map((e) => [e.id, e]));
+
+    const changedRows = rows.filter((r) => {
+      const prev = existingMap.get(r.id);
+      if (!prev) return true;
+      return (
+        prev.headline !== r.headline ||
+        prev.severity !== r.severity ||
+        prev.advice !== r.advice
+      );
+    });
+
+    const activeIds = new Set(rows.map((r) => r.id));
+    const removedIds = Array.from(existingMap.keys()).filter((id) => !activeIds.has(id));
+
+    const statements: D1PreparedStatement[] = [];
+    const ROWS_PER_STMT = 10; // 10 * 9 = 90 bindings <= 100
+    for (let i = 0; i < changedRows.length; i += ROWS_PER_STMT) {
+      const group = changedRows.slice(i, i + ROWS_PER_STMT);
+      const placeholders = group
+        .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .join(", ");
+      const binds: Array<string | number | null> = [];
+      for (const r of group) {
+        binds.push(
+          r.id,
+          r.type,
+          r.severity,
+          r.lat,
+          r.lng,
+          r.headline,
+          r.advice,
+          r.expiresAt,
+          r.updatedAt
+        );
+      }
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO traffic_hazards (id, hazard_type, severity, lat, lng, headline, advice, expires_at, updated_at)
+           VALUES ${placeholders}
+           ON CONFLICT(id) DO UPDATE SET
+             hazard_type = excluded.hazard_type,
+             severity = excluded.severity,
+             lat = excluded.lat,
+             lng = excluded.lng,
+             headline = excluded.headline,
+             advice = excluded.advice,
+             expires_at = excluded.expires_at,
+             updated_at = excluded.updated_at`
+        ).bind(...binds)
       );
     }
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO traffic_hazards (id, hazard_type, severity, lat, lng, headline, advice, expires_at, updated_at)
-         VALUES ${placeholders}
-         ON CONFLICT(id) DO UPDATE SET
-           hazard_type = excluded.hazard_type,
-           severity = excluded.severity,
-           lat = excluded.lat,
-           lng = excluded.lng,
-           headline = excluded.headline,
-           advice = excluded.advice,
-           expires_at = excluded.expires_at,
-           updated_at = excluded.updated_at`
-      ).bind(...binds)
+
+    if (rows.length > 0) {
+      for (const oldId of removedIds) {
+        statements.push(
+          env.DB.prepare(`DELETE FROM traffic_hazards WHERE id = ?`).bind(oldId)
+        );
+      }
+    }
+
+    await executeInChunks(env.DB, statements, 40);
+    console.log(
+      `[syncTrafficHazards] Active NSW hazards=${rows.length} (D1 delta writes=${changedRows.length}, removed=${removedIds.length}).`
+    );
+  } catch (err) {
+    console.warn(
+      `[syncTrafficHazards] D1 write skipped (${rows.length} NSW hazards served via R2 overlay):`,
+      err
     );
   }
-
-  await executeInChunks(env.DB, statements, 40);
-
-  if (rows.length > 0) {
-    const staleCutoffMs = nowMs - 30 * 60 * 1000;
-    await env.DB.prepare(
-      `DELETE FROM traffic_hazards
-       WHERE (expires_at IS NOT NULL AND expires_at < ?)
-          OR (id LIKE 'tfnsw_%' AND updated_at < ?)`
-    )
-      .bind(nowMs, staleCutoffMs)
-      .run();
-  }
-
-  console.log(
-    `[syncTrafficHazards] Upserted ${rows.length} active NSW traffic hazards.`
-  );
 }
 
 function extractFirstLngLat(coords: unknown): [number, number] | null {

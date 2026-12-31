@@ -3,18 +3,26 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [vars]
-ENVIRONMENT = "development"
-STATIC_BUNDLE_VERSION = "2026.12.29.01"
+ENVIRONMENT = "production"
+STATIC_BUNDLE_VERSION = "2027.01.01.01"
+RELEASE_PUBLIC_KEY_SPKI = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaOHzxHuguoAZLW87z1W23FCiVhXcEROXg7KxFs+qk7v/Xfuyj/NrF2M+eG8G/8GI+P4lL9JAoL4OZ1r/j31uuA=="
+
+[observability]
+enabled = true
 
 [[d1_databases]]
 binding = "DB"
 database_name = "phev_copilot_db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "b839704b-face-4eba-a57f-00ffbc690007"
 
-# 每 2 分钟拉取 Live Traffic Hazards，每 30 分钟增量拉取 FuelCheck（严格控制在 API.NSW 2,500次/月免费配额内）
+[[r2_buckets]]
+binding = "RELEASES_BUCKET"
+bucket_name = "au-phev-copilot-releases"
+
+# 每 15 分钟差异化拉取多州实时路况 (NSW TfNSW + SA Traffic SA)，每 30 分钟增量拉取油价（严格控制在 D1 与 API.NSW 免费配额内）
 [triggers]
 crons = [
-  "*/2 * * * *",
+  "*/15 * * * *",
   "*/30 * * * *",
-  "0 17 * * 0"
+  "0 17 * * SUN"
 ]

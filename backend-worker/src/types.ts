@@ -1,10 +1,15 @@
 export interface Env {
   DB: D1Database;
+  RELEASES_BUCKET?: R2Bucket;
   ENVIRONMENT: string;
   STATIC_BUNDLE_VERSION: string;
+  RELEASE_PUBLIC_KEY_SPKI?: string;
   TFNSW_API_KEY?: string;
   FUELCHECK_CLIENT_ID?: string;
   FUELCHECK_CLIENT_SECRET?: string;
+  SA_FUEL_SUBSCRIBER_TOKEN?: string;
+  SA_FUEL_API_BASE_URL?: string;
+  QLD_FUEL_SUBSCRIBER_TOKEN?: string;
   OCM_API_KEY?: string;
   ROUTING_API_KEY?: string;
   ROUTING_PROVIDER?: "GOOGLE" | "TOMTOM" | "VALHALLA" | "MOCK";
@@ -25,6 +30,32 @@ export interface RoutePlanRequest {
   chargingEfficiency: number;
   corridorKm?: number;
   maxCandidatesPerType?: number;
+  minProgressKm?: number | null;
+  maxProgressKm?: number | null;
+}
+
+export interface CorridorFuelStatsDto {
+  fuelGrade: string;
+  stationCount: number;
+  minPriceCents: number;
+  minStationName: string;
+  minStationProgressKm: number;
+  medianPriceCents: number;
+  maxPriceCents: number;
+  onRouteBaselinePriceCents: number;
+}
+
+export interface PlaceSuggestionDto {
+  id: string;
+  title: string;
+  subtitle: string;
+  lat: number;
+  lng: number;
+}
+
+export interface PlaceSearchResponseDto {
+  provider: "GOOGLE_PLACES" | "NOMINATIM" | "BUILT_IN_AU";
+  results: PlaceSuggestionDto[];
 }
 
 export interface EnergyCandidateDto {
@@ -32,6 +63,8 @@ export interface EnergyCandidateDto {
   mode: "FUEL" | "CHARGE";
   name: string;
   brand: string;
+  address?: string | null;
+  fuelGrade?: string | null;
   lat: number;
   lng: number;
   unitPriceAud: number;

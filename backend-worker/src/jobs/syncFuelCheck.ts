@@ -28,42 +28,42 @@ interface FuelCheckPayload {
   prices?: { items?: FuelCheckPriceRaw[] } | FuelCheckPriceRaw[];
 }
 
+const MAX_FUEL_PRICE_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 剔除超过 14 天未更新的停售/歇业僵尸低价
+
+export function isPlausibleLiquidFuelPriceCents(
+  fuelType: string,
+  priceCents: number
+): boolean {
+  if (fuelType === "EV") return false;
+  if (!Number.isFinite(priceCents)) return false;
+  if (fuelType === "LPG") return priceCents >= 55 && priceCents <= 250;
+  return priceCents >= 110 && priceCents <= 350;
+}
+
 /**
- * 定时任务（每 30 分钟，控制在 API.NSW 2,500 次/月免费配额内）：
- * 对接 API.NSW FuelPriceCheck v2 同步实时油站与油价，采用多值参数化批量 INSERT（每语句 <= 80 参数），
- * 支持数秒内将全州 3,300+ 座油站与 10,600+ 条实时油价安全写入 D1。
+ * 定时任务（每 30 分钟，约 1,440 次/月，严格控制在 API.NSW 2,500 次/月免费配额内）：
+ * 始终拉取权威全量快照 `/FuelPriceCheck/v2/fuel/prices`（彻底避免 `/prices/new` 有状态队列因偶发异常永久丢包），
+ * 在 Worker 内存中与 D1 现有记录做差异比对（仅写入变动行），同时自动清理超过 14 天的歇业僵尸低价与录入异常值。
  */
 export async function syncFuelCheckJob(env: Env): Promise<void> {
-  if (!env.FUELCHECK_CLIENT_ID || !env.FUELCHECK_CLIENT_SECRET) {
+  const clientId = (env.FUELCHECK_CLIENT_ID || "").trim();
+  const clientSecret = (env.FUELCHECK_CLIENT_SECRET || "").trim();
+  if (!clientId || !clientSecret) {
     console.warn(
       "[syncFuelCheck] Missing FUELCHECK_CLIENT_ID / FUELCHECK_CLIENT_SECRET, skipping sync."
     );
     return;
   }
 
-  const token = await getFuelCheckAccessToken(
-    env.FUELCHECK_CLIENT_ID,
-    env.FUELCHECK_CLIENT_SECRET
-  );
-
-  const lastFullSync = await env.DB.prepare(
-    `SELECT meta_value FROM sync_metadata WHERE meta_key = ?`
-  )
-    .bind("fuelcheck_last_full_sync")
-    .first<{ meta_value: string }>()
-    .catch(() => null);
-
-  const isColdStart = !lastFullSync?.meta_value;
-  const endpoint = isColdStart
-    ? "https://api.onegov.nsw.gov.au/FuelPriceCheck/v2/fuel/prices"
-    : "https://api.onegov.nsw.gov.au/FuelPriceCheck/v2/fuel/prices/new";
+  const token = await getFuelCheckAccessToken(clientId, clientSecret);
+  const endpoint = "https://api.onegov.nsw.gov.au/FuelPriceCheck/v2/fuel/prices";
 
   const nowUtcFormatted = formatOneGovTimestamp(new Date());
   const res = await fetch(endpoint, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,
-      apikey: env.FUELCHECK_CLIENT_ID,
+      apikey: clientId,
       transactionid: crypto.randomUUID(),
       requesttimestamp: nowUtcFormatted,
       "Content-Type": "application/json; charset=utf-8",
@@ -80,8 +80,27 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
   const rawStations = extractArray(payload.stations);
   const rawPrices = extractArray(payload.prices);
   const nowMs = Date.now();
+  const freshCutoffMs = nowMs - MAX_FUEL_PRICE_AGE_MS;
 
-  // 1. 按主键 station_code 去重油站，构建多值参数化批量 INSERT (10 行 x 8 列 = 80 参数 <= D1 100 上限)
+  // 0. 读取已知油站集合，仅对新增油站（或每 7 天一次站点元数据刷新）执行 INSERT，节省 99% 油站表写入
+  const [existingStationRows, lastStationRefreshRow] = await Promise.all([
+    env.DB.prepare(`SELECT station_code FROM fuel_stations`)
+      .all<{ station_code: string }>()
+      .catch(() => null),
+    env.DB.prepare(`SELECT meta_value FROM sync_metadata WHERE meta_key = ?`)
+      .bind("fuelcheck_last_station_meta_sync")
+      .first<{ meta_value: string }>()
+      .catch(() => null),
+  ]);
+
+  const knownCodes = new Set<string>(
+    (existingStationRows?.results ?? []).map((r) => r.station_code)
+  );
+  const lastMetaMs = Number(lastStationRefreshRow?.meta_value ?? "0") || 0;
+  const forceStationMetaRefresh =
+    knownCodes.size < 500 || nowMs - lastMetaMs > 7 * 24 * 60 * 60 * 1000;
+
+  // 1. 按主键 station_code 去重油站，构建多值参数化批量 INSERT
   const stationMap = new Map<
     string,
     {
@@ -108,6 +127,9 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
     }
     const code = String(st.code).trim();
     if (!code) continue;
+    if (!forceStationMetaRefresh && knownCodes.has(code)) {
+      continue;
+    }
     stationMap.set(code, {
       code,
       state: st.state || "NSW",
@@ -117,6 +139,7 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
       lat,
       lng,
     });
+    knownCodes.add(code);
   }
 
   const uniqueStations = Array.from(stationMap.values());
@@ -144,39 +167,77 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
       ).bind(...binds)
     );
   }
-  await executeInChunks(env.DB, stationStatements, 40);
-
-  // 2. 加载已知油站代码集合，确保增量油价不会触发外键约束错误
-  const knownCodes = new Set<string>(stationMap.keys());
-  if (!isColdStart || knownCodes.size === 0) {
-    const existingRows = await env.DB.prepare(
-      `SELECT station_code FROM fuel_stations`
-    ).all<{ station_code: string }>();
-    for (const r of existingRows.results ?? []) {
-      knownCodes.add(r.station_code);
-    }
+  if (stationStatements.length > 0) {
+    await executeInChunks(env.DB, stationStatements, 40);
+  }
+  if (forceStationMetaRefresh && uniqueStations.length > 0) {
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO sync_metadata (meta_key, meta_value, updated_at) VALUES (?, ?, ?)`
+    )
+      .bind("fuelcheck_last_station_meta_sync", String(nowMs), nowMs)
+      .run();
   }
 
-  // 3. 按复合主键 (station_code, fuel_type) 去重油价，多值参数化批量 INSERT (20 行 x 4 列 = 80 参数)
+  // 2. 读取 D1 现有 NSW 油价并执行差异比对 + 14 天保鲜与异常值过滤
+  const existingPrices = await env.DB.prepare(
+    `SELECT station_code, fuel_type, price_cents, last_updated
+     FROM fuel_prices
+     WHERE station_code NOT LIKE 'SA_%' AND station_code NOT LIKE 'QLD_%'`
+  )
+    .all<{
+      station_code: string;
+      fuel_type: string;
+      price_cents: number;
+      last_updated: number;
+    }>()
+    .catch(() => null);
+
+  const existingPriceMap = new Map<string, { price: number; ts: number }>();
+  for (const ep of existingPrices?.results ?? []) {
+    existingPriceMap.set(`${ep.station_code}__${ep.fuel_type}`, {
+      price: ep.price_cents,
+      ts: ep.last_updated,
+    });
+  }
+
   const priceMap = new Map<
     string,
     { code: string; fuelType: string; price: number; updatedTs: number }
   >();
+  let filteredStaleOrOutlier = 0;
+
   for (const pr of rawPrices) {
     if (
       pr.stationcode === undefined ||
       pr.stationcode === null ||
       !pr.fueltype ||
-      typeof pr.price !== "number" ||
-      pr.price <= 0
+      typeof pr.price !== "number"
     ) {
       continue;
     }
     const code = String(pr.stationcode).trim();
     if (!knownCodes.has(code)) continue;
     const fuelType = pr.fueltype.trim().toUpperCase();
+    if (!isPlausibleLiquidFuelPriceCents(fuelType, pr.price)) {
+      filteredStaleOrOutlier++;
+      continue;
+    }
     const updatedTs = parseAustralianDateTime(pr.lastupdated, nowMs);
-    priceMap.set(`${code}__${fuelType}`, {
+    if (updatedTs < freshCutoffMs) {
+      filteredStaleOrOutlier++;
+      continue;
+    }
+
+    const key = `${code}__${fuelType}`;
+    const prev = existingPriceMap.get(key);
+    if (
+      prev !== undefined &&
+      Math.abs(prev.price - pr.price) < 0.05 &&
+      Math.abs(prev.ts - updatedTs) < 60_000
+    ) {
+      continue;
+    }
+    priceMap.set(key, {
       code,
       fuelType,
       price: pr.price,
@@ -204,18 +265,24 @@ export async function syncFuelCheckJob(env: Env): Promise<void> {
       ).bind(...binds)
     );
   }
-  await executeInChunks(env.DB, priceStatements, 40);
-
-  if (isColdStart && uniqueStations.length > 0) {
-    await env.DB.prepare(
-      `INSERT OR REPLACE INTO sync_metadata (meta_key, meta_value, updated_at) VALUES (?, ?, ?)`
-    )
-      .bind("fuelcheck_last_full_sync", String(nowMs), nowMs)
-      .run();
+  if (priceStatements.length > 0) {
+    await executeInChunks(env.DB, priceStatements, 40);
   }
 
+  // 3. 清理历史遗留的超过 14 天的歇业僵尸低价、EV 混杂项与异常录入值
+  await env.DB.prepare(
+    `DELETE FROM fuel_prices
+     WHERE station_code NOT LIKE '%SEED%'
+       AND station_code NOT LIKE 'SA_%'
+       AND station_code NOT LIKE 'QLD_%'
+       AND (last_updated < ? OR fuel_type = 'EV' OR price_cents < 55 OR price_cents > 350)`
+  )
+    .bind(freshCutoffMs)
+    .run()
+    .catch((err) => console.warn("[syncFuelCheck] Stale cleanup warning:", err));
+
   console.log(
-    `[syncFuelCheck] Synced ${uniqueStations.length} stations and ${uniquePrices.length} fuel prices (coldStart=${isColdStart}).`
+    `[syncFuelCheck] NSW snapshot processed: stationDelta=${uniqueStations.length}, priceDelta=${uniquePrices.length}, filteredStaleOrOutlier=${filteredStaleOrOutlier}.`
   );
 }
 

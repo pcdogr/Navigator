@@ -103,4 +103,93 @@ class AlertStateMachineTest {
         assertTrue(sm.latestP2pStatus!!.isOverspeed)
         assertTrue(overspeedEvents.any { it.cueType == AlertCueType.P0_URGENT_TRIPLE })
     }
+
+    @Test
+    fun `P0 camera alert takes strict priority over simultaneous P1 corridor hazard`() {
+        val sm = AlertStateMachine(NswRuleCalendar(), language = AppLanguage.EN)
+        val normalDay = ZonedDateTime.of(2027, 5, 12, 10, 0, 0, 0, NswRuleCalendar.SYDNEY_ZONE)
+        val hazard = RoadAlertPoint(
+            id = "hz_live_1",
+            type = AlertPointType.HAZARD,
+            pos = GeoPoint(-33.7505, 151.2600),
+            speedLimitKmh = null,
+            headingDeg = null,
+            roadName = "M1 lane closure"
+        )
+        val events = sm.onLocationTick(
+            VehicleTelemetry(GeoPoint(-33.7535, 151.2600), 88.0, 0.0, 10_000L),
+            listOf(hazard, camera),
+            normalDay
+        )
+        assertEquals(2, events.size)
+        assertEquals(AlertPriority.P0_FINE, events.first().priority)
+        assertEquals(AlertPriority.P1_HAZARD, events.last().priority)
+    }
+
+    @Test
+    fun `South Australia cameras do not announce double demerits or tighten tolerance on NSW holiday`() {
+        val sm = AlertStateMachine(NswRuleCalendar(), language = AppLanguage.EN)
+        val christmasDoubleDemeritDay =
+            ZonedDateTime.of(2026, 12, 29, 10, 0, 0, 0, NswRuleCalendar.SYDNEY_ZONE)
+
+        val saCamera = RoadAlertPoint(
+            id = "sa_cam_1",
+            type = AlertPointType.FIXED_SPEED,
+            pos = GeoPoint(-34.9700, 138.6600),
+            speedLimitKmh = 80,
+            headingDeg = 0.0,
+            roadName = "South Eastern Fwy",
+            state = "SA"
+        )
+
+        // Driving 82 km/h in an 80 zone (within normal +3 km/h tolerance, above +1 km/h DD tolerance)
+        val tick = VehicleTelemetry(GeoPoint(-34.9735, 138.6600), 82.0, 0.0, 10_000L)
+        val saEvents = sm.onLocationTick(tick, listOf(saCamera), christmasDoubleDemeritDay)
+        assertEquals(1, saEvents.size)
+        assertFalse(saEvents.first().spokenText.contains("Double demerits"))
+        assertFalse(saEvents.first().isOverspeed)
+        assertEquals(AlertCueType.P0_NORMAL_DOUBLE, saEvents.first().cueType)
+    }
+
+    @Test
+    fun `South Australia 25 kmh school zone warns gently outside NSW school windows without false overspeed loop`() {
+        val sm = AlertStateMachine(NswRuleCalendar(), language = AppLanguage.ZH)
+        // Saturday 13:00 (outside NSW school hours)
+        val saturdayNoon = ZonedDateTime.of(2027, 2, 6, 13, 0, 0, 0, NswRuleCalendar.SYDNEY_ZONE)
+
+        val nswSchool = RoadAlertPoint(
+            id = "nsw_sch",
+            type = AlertPointType.SCHOOL_ZONE,
+            pos = GeoPoint(-33.7260, 151.2145),
+            speedLimitKmh = 40,
+            headingDeg = 0.0,
+            roadName = "Forest Way",
+            state = "NSW"
+        )
+        val saSchool = RoadAlertPoint(
+            id = "sa_sch",
+            type = AlertPointType.SCHOOL_ZONE,
+            pos = GeoPoint(-34.9465, 138.6230),
+            speedLimitKmh = 25,
+            headingDeg = 0.0,
+            roadName = "Glen Osmond Rd",
+            state = "SA"
+        )
+
+        // NSW school zone is silent on Saturday
+        val nswTick = VehicleTelemetry(GeoPoint(-33.7295, 151.2145), 55.0, 0.0, 10_000L)
+        assertTrue(sm.onLocationTick(nswTick, listOf(nswSchool), saturdayNoon).isEmpty())
+
+        // SA school zone emits 25 km/h child-presence reminder with normal double cue (not urgent overspeed loop)
+        val saTick1 = VehicleTelemetry(GeoPoint(-34.9500, 138.6230), 55.0, 0.0, 20_000L)
+        val saEvents1 = sm.onLocationTick(saTick1, listOf(saSchool), saturdayNoon)
+        assertEquals(1, saEvents1.size)
+        assertTrue(saEvents1.first().spokenText.contains("有儿童在场限速 25"))
+        assertFalse(saEvents1.first().isOverspeed)
+        assertEquals(AlertCueType.P0_NORMAL_DOUBLE, saEvents1.first().cueType)
+
+        // 5 seconds later still at 55 km/h before reaching MID threshold -> no 3.5s overspeed nagging
+        val saTick2 = VehicleTelemetry(GeoPoint(-34.9495, 138.6230), 55.0, 0.0, 25_000L)
+        assertTrue(sm.onLocationTick(saTick2, listOf(saSchool), saturdayNoon).isEmpty())
+    }
 }
